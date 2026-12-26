@@ -1,5 +1,4 @@
 import std/cli;
-import std/fs;
 import std/testing.{CaptureStdio, MemFs};
 
 import ~/machine;
@@ -10,16 +9,14 @@ fn tsidy(args: List<Str>) -> Str fails Error {
         0x06, 3, 0x0E, 5, 0x16, 8, 0x1E, 13, 0x26, 21, 0x2E, 34,  // LD B to L
         0x40,
     ];
-    val files = MemFs.new();
+    val files = MemFs.with_files([
+        "tests/good.gb": machine.rom_with(good),
+        "tests/sends.gb": machine.rom_with(sending("1 Failed")),
+        "tests/wrong.gb": machine.rom_with([0xD3]),
+        "tests/notes.txt": "no cartridge",
+    ]);
     val io = CaptureStdio.new();
-    using Fs = files, Stdio = io {
-        try fs.create_dir("tests");
-        try fs.write("tests/good.gb", machine.rom_with(good));
-        try fs.write("tests/sends.gb", machine.rom_with(sending("1 Failed")));
-        try fs.write("tests/wrong.gb", machine.rom_with([0xD3]));
-        try fs.write("tests/notes.txt", "no cartridge");
-        try run(try cli.parse_from<Command>(args));
-    }
+    using Fs = files, Stdio = io { try run(try cli.parse_from<Command>(args)); }
     io.stdout()
 }
 

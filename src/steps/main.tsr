@@ -101,17 +101,18 @@ fn main() -> () fails Error {
 
 /// What is different after the instruction of `case`, if anything.
 fn difference(case: Case, mut bus: Recorder) -> Option<Str> {
-    for cell in case.initial.ram { bus.memory[cell.0] = byte(cell.1); }
+    for Cell(at, value) in case.initial.ram { bus.memory[at] = byte(value); }
     bus.seen.clear();
     mut cpu = cpu_of(case.initial);
     cpu.step(&bus);
     val want = cpu_of(case.final);
+    val wrong = case.final.ram.find(fn(Cell(at, value)) => bus.memory[at] != byte(value));
     val text = if cpu.r != want.r || cpu.sp != want.sp || cpu.pc != want.pc {
         some("{cpu:?}, expected {want:?}")
     } else if cpu.interrupts != want.interrupts || cpu.allow_soon != want.allow_soon {
         some("interrupts {cpu.interrupts}, soon {cpu.allow_soon}")
-    } else if case.final.ram.find(fn(cell) => bus.memory[cell.0] != byte(cell.1)) is some(cell) {
-        some("the memory at {cell.0} is {bus.memory[cell.0]}, expected {cell.1}")
+    } else if wrong is some(Cell(at, value)) {
+        some("the memory at {at} is {bus.memory[at]}, expected {value}")
     } else {
         val cycles = case.cycles.map(access);
         // How long HALT and STOP wait depends on what follows.
@@ -121,9 +122,9 @@ fn difference(case: Case, mut bus: Recorder) -> Option<Str> {
     text.map(fn(t) => "{case.name}: {t}")
 }
 
-fn access(cycle: Cycle) -> Access => match (cycle.0, cycle.1, cycle.2) {
-    (some(at), some(value), "r-m") => .Read(at, value),
-    (some(at), some(value), "-wm") => .Write(at, value),
+fn access(cycle: Cycle) -> Access => match cycle {
+    Cycle(some(at), some(value), "r-m") => .Read(at, value),
+    Cycle(some(at), some(value), "-wm") => .Write(at, value),
     _ => .Idle,
 };
 
