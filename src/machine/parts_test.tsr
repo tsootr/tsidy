@@ -1,0 +1,75 @@
+test "writing to DIV or TAC can move TIMA" {
+    mut t = Timer.new(0);
+    t.write(3, 0b101);  // bit 3 of the clock
+    for _ in 0..3 { t.cycle(); }
+    expect_eq(t.read(1), 0);
+    t.write(0, 0);
+    expect_eq(t.read(1), 1);
+    for _ in 0..3 { t.cycle(); }
+    t.write(3, 0);
+    expect_eq(t.read(1), 2);
+}
+
+test "TIMA begins again one cycle after its end" {
+    mut t = Timer.new(0);
+    t.write(3, 0b101);
+    t.write(2, 0x23);
+    t.write(1, 0xFF);
+    val asks = List.from_fn(4, fn(_) => t.cycle());
+    expect_eq((asks, t.read(1)), ([false, false, false, false], 0));
+    expect(t.cycle());
+    expect_eq(t.read(1), 0x23);
+}
+
+test "writing TIMA after its end prevents the interrupt" {
+    mut t = Timer.new(0);
+    t.write(3, 0b101);
+    t.write(1, 0xFF);
+    for _ in 0..4 { t.cycle(); }
+    t.write(1, 7);
+    expect(!t.cycle());
+    expect_eq(t.read(1), 7);
+}
+
+test "a program sees the half of the keys that it chooses" {
+    mut k = Keys.new();
+    k.write(0x20);
+    expect(k.set(.Left, down: true));
+    expect(!k.set(.Start, down: true));
+    expect_eq(k.read(), 0xED);
+    k.write(0x10);
+    expect_eq(k.read(), 0xD7);
+    k.set(.Start, down: false);
+    expect_eq(k.read(), 0xDF);
+}
+
+test "a cartridge switches its parts" {
+    mut bytes: List<Byte> = List.filled(0, 0x10000);
+    bytes[0x147] = 1;
+    for bank in 0..4 { bytes[bank * 0x4000] = bank.truncate<Byte>(); }
+    mut c = try Cartridge.new(Bytes.from(bytes));
+    val seen = List.from_fn(6, fn(n) => {
+        c.write(0x2000, n.truncate<Byte>());
+        c.read(0x4000)
+    });
+    // 0 means 1, and numbers that are too large begin again.
+    expect_eq(seen, [1, 1, 2, 3, 0, 1]);
+    expect_eq(c.read(0), 0);
+}
+
+test "files that are no cartridge are refused" {
+    expect_err(Cartridge.new(b"text"), .TooSmall(size: 4));
+    mut bytes: List<Byte> = List.filled(0, 0x8000);
+    bytes[0x147] = 0xFC;
+    expect_err(Cartridge.new(Bytes.from(bytes)), .Unknown(kind: 0xFC));
+}
+
+test "a line has 114 cycles, and the picture is ready at line 144" {
+    mut l = Lines.new();
+    mut cycles = 1;
+    while !l.cycle() { cycles += 1; }
+    expect_eq((cycles, l.line()), (144 * 114, 144));
+    l.turn(on: false);
+    expect(!l.cycle());
+    expect_eq(l.line(), 0);
+}

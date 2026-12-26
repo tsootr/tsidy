@@ -1,0 +1,63 @@
+/// Numbers of the registers, as the instructions write them. The number 6
+/// stands for the byte in memory at HL, so F, which no instruction names, has
+/// its place here.
+pub val B = 0;
+pub val C = 1;
+pub val D = 2;
+pub val E = 3;
+pub val H = 4;
+pub val L = 5;
+pub val F = 6;
+pub val A = 7;
+
+/// The bits of F: the result is zero, the last instruction subtracted, a
+/// carry out of the lower four bits, and a carry out of all of them.
+pub val ZERO: Byte = 0x80;
+pub val SUBTRACT: Byte = 0x40;
+pub val HALF: Byte = 0x20;
+pub val CARRY: Byte = 0x10;
+
+/// The eight small registers. Two of them together hold 16 bits: BC, DE, HL
+/// and AF.
+@derive(Copy, Eq, Debug)
+pub struct Registers { bytes: [Byte; 8] }
+
+impl Registers {
+    /// In the order of the numbers above: B, C, D, E, H, L, F, A.
+    pub fn new(bytes: [Byte; 8]) -> Registers => Registers { bytes };
+
+    pub fn get(self, r: Int) -> Byte => self.bytes[r];
+
+    pub fn set(mut self, r: Int, value: Byte) -> () {
+        // The lower four bits of F don't exist.
+        self.bytes[r] = if r == F { value & 0xF0 } else { value };
+    }
+
+    pub fn bc(self) -> UInt16 => word(self.bytes[B], self.bytes[C]);
+    pub fn de(self) -> UInt16 => word(self.bytes[D], self.bytes[E]);
+    pub fn hl(self) -> UInt16 => word(self.bytes[H], self.bytes[L]);
+
+    pub fn set_bc(mut self, value: UInt16) -> () => self.set_pair(B, C, value);
+    pub fn set_de(mut self, value: UInt16) -> () => self.set_pair(D, E, value);
+    pub fn set_hl(mut self, value: UInt16) -> () => self.set_pair(H, L, value);
+
+    fn set_pair(mut self, high: Int, low: Int, value: UInt16) -> () {
+        self.set(high, high_of(value));
+        self.set(low, low_of(value));
+    }
+
+    pub fn has(self, flag: Byte) -> Bool => self.bytes[F] & flag != 0;
+
+    pub fn set_flags(mut self, zero: Bool, subtract: Bool, half: Bool, carry: Bool) -> () {
+        mut f: Byte = 0;
+        if zero { f |= ZERO; }
+        if subtract { f |= SUBTRACT; }
+        if half { f |= HALF; }
+        if carry { f |= CARRY; }
+        self.bytes[F] = f;
+    }
+}
+
+pub fn word(high: Byte, low: Byte) -> UInt16 => UInt16(high) << 8 | UInt16(low);
+pub fn high_of(word: UInt16) -> Byte => Byte(word >> 8);
+pub fn low_of(word: UInt16) -> Byte => word.truncate<Byte>();

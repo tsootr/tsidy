@@ -1,0 +1,51 @@
+/// What is wrong with a file that should be a cartridge.
+@derive(Error, Copy, Eq, Debug)
+pub enum CartridgeError {
+    @{ msg: "a cartridge has at least 32768 bytes, and this file has {size}" }
+    TooSmall(size: Int),
+    @{ msg: "cartridges of the kind {kind:02X} aren't supported yet" }
+    Unknown(kind: Byte),
+}
+
+/// The size of the part of a cartridge that is switched at once.
+val BANK = 0x4000;
+
+/// A cartridge: the program, and memory of its own. The first part of the
+/// program is always at 0000, and one of the others at 4000.
+@derive(Copy, Eq, Debug)
+pub struct Cartridge {
+    rom: Bytes,
+    ram: List<Byte>,
+    /// Whether the program can switch its parts.
+    switches: Bool,
+    /// The number of the part at 4000.
+    bank: Int,
+}
+
+impl Cartridge {
+    pub fn new(own rom: Bytes) -> Cartridge fails CartridgeError {
+        guard rom.len() >= 2 * BANK else { fail .TooSmall(size: rom.len()); }
+        val kind = rom[0x147];
+        // Without a switch, or "MBC1".
+        guard kind <= 3 else { fail .Unknown(kind); }
+        Cartridge { rom, ram: List.filled(0, 0x2000), switches: kind != 0, bank: 1 }
+    }
+
+    /// The program, 0000 to 7FFF.
+    pub fn read(self, at: Int) -> Byte {
+        if at < BANK { return self.rom[at]; }
+        self.rom[(self.bank * BANK + at - BANK) % self.rom.len()]
+    }
+
+    /// Writing where the program is switches its parts.
+    pub fn write(mut self, at: Int, value: Byte) -> () {
+        if self.switches && at in 0x2000..0x4000 { self.bank = Int(value & 0x1F).max(1); }
+    }
+
+    /// The memory of the cartridge, by its distance from A000.
+    pub fn read_ram(self, at: Int) -> Byte => self.ram[at];
+
+    pub fn write_ram(mut self, at: Int, value: Byte) -> () {
+        self.ram[at] = value;
+    }
+}

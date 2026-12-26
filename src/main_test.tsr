@@ -1,0 +1,55 @@
+import std/cli;
+import std/fs;
+import std/testing.{CaptureStdio, MemFs};
+
+import ~/machine;
+
+/// What `tsidy` prints with these arguments.
+fn tsidy(args: List<Str>) -> Str fails Error {
+    val good: List<Byte> = [
+        0x06, 3, 0x0E, 5, 0x16, 8, 0x1E, 13, 0x26, 21, 0x2E, 34,  // LD B to L
+        0x40,
+    ];
+    val files = MemFs.new();
+    val io = CaptureStdio.new();
+    using Fs = files, Stdio = io {
+        try fs.create_dir("tests");
+        try fs.write("tests/good.gb", machine.rom_with(good));
+        try fs.write("tests/sends.gb", machine.rom_with(sending("1 Failed")));
+        try fs.write("tests/wrong.gb", machine.rom_with([0xD3]));
+        try fs.write("tests/notes.txt", "no cartridge");
+        try run(try cli.parse_from<Command>(args));
+    }
+    io.stdout()
+}
+
+/// A program that sends `text` through the cable.
+fn sending(text: Str) -> List<Byte> {
+    mut code: List<Byte> = [];
+    for b in text.to_bytes() {
+        // LD A, b; LDH (01), A; LD A, 81; LDH (02), A
+        code.extend([0x3E, b, 0xE0, 0x01, 0x3E, 0x81, 0xE0, 0x02]);
+    }
+    code
+}
+
+test "test programs in a folder say how they went" {
+    expect_eq(try tsidy(["check", "tests"]), r"""
+        passed  tests/good.gb
+        FAILED  tests/sends.gb: 1 Failed
+        FAILED  tests/wrong.gb: D3 is not an instruction
+        1 of 3 passed
+        """);
+}
+
+test "a file that is no cartridge doesn't stop the others" {
+    val text = try tsidy(["check", "tests/notes.txt", "tests/good.gb"]);
+    expect_eq(
+        text.lines(),
+        [
+            "FAILED  tests/notes.txt: a cartridge has at least 32768 bytes, and this file has 12",
+            "passed  tests/good.gb",
+            "1 of 2 passed",
+        ],
+    );
+}

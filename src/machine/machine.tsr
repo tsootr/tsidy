@@ -1,0 +1,28 @@
+import ~/cpu.{Cpu, Registers};
+
+/// How many cycles a second has.
+pub val SECOND = 1_048_576;
+
+/// A Game Boy with a cartridge. It uses no capability: the same cartridge and
+/// the same keys always give the same result.
+@derive(Copy, Eq, Debug)
+pub struct Machine { pub cpu: Cpu, pub parts: Parts }
+
+impl Machine {
+    /// A machine in the state that its start program leaves.
+    pub fn new(own rom: Bytes) -> Machine fails CartridgeError {
+        val r = Registers.new([0x00, 0x13, 0x00, 0xD8, 0x01, 0x4D, 0xB0, 0x01]);
+        Machine {
+            cpu: Cpu.new(r, sp: 0xFFFE, pc: 0x0100),
+            parts: Parts.new(try Cartridge.new(rom)),
+        }
+    }
+
+    /// Runs one instruction, or waits for one cycle.
+    pub fn step(mut self) -> () {
+        self.cpu.step(&self.parts);
+    }
+
+    /// The code of the next instruction.
+    pub fn next_code(self) -> Byte => self.parts.peek(self.cpu.pc);
+}

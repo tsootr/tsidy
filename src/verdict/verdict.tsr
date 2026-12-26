@@ -1,0 +1,43 @@
+import ~/cpu;
+import ~/machine.{CartridgeError, Machine, SECOND};
+
+/// What a test program says about the machine.
+@derive(Copy, Eq, Debug)
+pub enum Verdict {
+    Passed,
+    /// With what it wrote, or the registers it left.
+    Failed(Str),
+    /// It said nothing in the time it had.
+    Silent,
+}
+
+/// LD B, B, which does nothing. Programs of Mooneye end with it. When their
+/// test passed, the registers B to L hold Fibonacci numbers, and otherwise 42 in each.
+val END: Byte = 0x40;
+
+/// Runs a test program until it says how the test went, for `seconds` at most.
+/// The programs of Blargg write their result to the cable.
+pub fn verdict(own rom: Bytes, seconds: Int) -> Verdict fails CartridgeError {
+    mut m = try Machine.new(rom);
+    mut seen = 0;
+    // Each step takes at least one cycle.
+    for _ in 0..seconds * SECOND {
+        if m.next_code() == END {
+            val r = List.from_fn(6, fn(n) => m.cpu.r.get(n));
+            if r == [3, 5, 8, 13, 21, 34] { return .Passed; }
+            if r == List.filled(0x42, 6) { return .Failed("the registers say so"); }
+        }
+        m.step();
+        if m.parts.sent.len() > seen {
+            seen = m.parts.sent.len();
+            val text = text_of(m.parts.sent);
+            if text.contains("Passed") { return .Passed; }
+            if text.contains("Failed") { return .Failed(text); }
+        }
+        if m.cpu.broken is some(code) { return .Failed("{code:02X} is not an instruction"); }
+    }
+    .Silent
+}
+
+/// The bytes from the cable as text.
+pub fn text_of(sent: List<Byte>) -> Str => Str.from_utf8_lossy(Bytes.from(sent.copy()));

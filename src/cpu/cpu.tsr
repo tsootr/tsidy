@@ -1,0 +1,506 @@
+/// The processor of the first Game Boy, often called SM83. It runs the
+/// instructions cycle by cycle: every access to the memory happens in the
+/// same cycle as in the real one.
+@derive(Copy, Eq, Debug)
+pub struct Cpu {
+    pub r: Registers,
+    /// The address of the last value on the stack.
+    pub sp: UInt16,
+    /// The address of the next instruction.
+    pub pc: UInt16,
+    /// Whether interrupts are handled ("IME").
+    pub interrupts: Bool,
+    /// EI allows interrupts only after the instruction that follows it.
+    pub allow_soon: Bool,
+    /// Waiting for an interrupt.
+    pub halted: Bool,
+    /// Whether HALT didn't stop, which makes the next byte count twice.
+    stuck: Bool,
+    /// The instruction that isn't one, which stopped the processor for good.
+    pub broken: Option<Byte>,
+}
+
+impl Cpu {
+    pub fn new(own r: Registers, sp: UInt16, pc: UInt16) -> Cpu => Cpu {
+        r,
+        sp,
+        pc,
+        interrupts: false,
+        allow_soon: false,
+        halted: false,
+        stuck: false,
+        broken: none,
+    };
+
+    /// Handles an interrupt, runs one instruction, or waits for one cycle.
+    pub fn step<M: Bus>(mut self, mut bus: M) -> () {
+        if self.broken is some(_) {
+            bus.idle();
+            return;
+        }
+        // While it waits, the processor reads the next instruction again and
+        // again. An interrupt that comes in the meantime goes before it.
+        val code = bus.read(self.pc);
+        if self.halted {
+            if bus.pending() == 0 { return; }
+            self.halted = false;
+        }
+        if self.interrupts && bus.pending() != 0 {
+            self.interrupt(&bus);
+            return;
+        }
+        self.advance();
+        if self.allow_soon {
+            self.interrupts = true;
+            self.allow_soon = false;
+        }
+        self.run(code, &bus);
+    }
+
+    /// Calls the code at a fixed address. Which interrupt it is gets decided
+    /// after the first half of PC was written, and that byte can land in the
+    /// register that allows them.
+    fn interrupt<M: Bus>(mut self, mut bus: M) -> () {
+        self.interrupts = false;
+        bus.idle();
+        self.sp = self.sp -% 1;
+        bus.write(self.sp, high_of(self.pc));
+        val pending = bus.pending();
+        self.sp = self.sp -% 1;
+        bus.write(self.sp, low_of(self.pc));
+        bus.idle();
+        if pending == 0 {
+            self.pc = 0;
+            return;
+        }
+        val number = pending.trailing_zeros();
+        bus.accept(number);
+        self.pc = UInt16(0x40 + 8 * number);
+    }
+
+    // ----- Memory -----
+
+    /// The byte at PC, which moves on.
+    fn next<M: Bus>(mut self, mut bus: M) -> Byte {
+        val value = bus.read(self.pc);
+        self.advance();
+        value
+    }
+
+    fn advance(mut self) -> () {
+        if self.stuck { self.stuck = false; } else { self.pc = self.pc +% 1; }
+    }
+
+    fn next_word<M: Bus>(mut self, mut bus: M) -> UInt16 {
+        val low = self.next(&bus);
+        word(self.next(&bus), low)
+    }
+
+    fn push<M: Bus>(mut self, value: UInt16, mut bus: M) -> () {
+        self.sp = self.sp -% 1;
+        bus.write(self.sp, high_of(value));
+        self.sp = self.sp -% 1;
+        bus.write(self.sp, low_of(value));
+    }
+
+    fn pop<M: Bus>(mut self, mut bus: M) -> UInt16 {
+        val low = bus.read(self.sp);
+        self.sp = self.sp +% 1;
+        val high = bus.read(self.sp);
+        self.sp = self.sp +% 1;
+        word(high, low)
+    }
+
+    /// The register with this number, or the byte at HL.
+    fn load<M: Bus>(self, r: Int, mut bus: M) -> Byte {
+        if r == 6 { bus.read(self.r.hl()) } else { self.r.get(r) }
+    }
+
+    fn store<M: Bus>(mut self, r: Int, value: Byte, mut bus: M) -> () {
+        if r == 6 { bus.write(self.r.hl(), value); } else { self.r.set(r, value); }
+    }
+
+    // ----- Instructions -----
+
+    /// Runs the instruction `code`. Its bits are `xx yyy zzz`, where `y` and
+    /// `z` often are numbers of registers, and `y` is also `pp q`.
+    fn run<M: Bus>(mut self, code: Byte, mut bus: M) -> () {
+        val y = Int(code >> 3 & 7);
+        val z = Int(code & 7);
+        match code >> 6 {
+            0 => self.run_first(code, y, z, &bus),
+            1 if code == 0x76 => self.halt(bus.pending() != 0),
+            1 => {
+                val value = self.load(z, &bus);
+                self.store(y, value, &bus);
+            }
+            2 => {
+                val value = self.load(z, &bus);
+                self.math(y, value);
+            }
+            _ => self.run_last(code, y, z, &bus),
+        }
+    }
+
+    /// The instructions 00 to 3F.
+    fn run_first<M: Bus>(mut self, code: Byte, y: Int, z: Int, mut bus: M) -> () {
+        val p = y / 2;
+        match z {
+            0 => match y {
+                0 => {}
+                1 => {
+                    val at = self.next_word(&bus);
+                    bus.write(at, low_of(self.sp));
+                    bus.write(at +% 1, high_of(self.sp));
+                }
+                // STOP: it waits for a key. No game uses it for long.
+                2 => {}
+                3 => self.jump_near(true, &bus),
+                _ => self.jump_near(self.holds(y - 4), &bus),
+            }
+            1 if code & 8 == 0 => {
+                val value = self.next_word(&bus);
+                self.set_pair(p, value);
+            }
+            1 => {
+                bus.idle();
+                val (a, b) = (self.r.hl(), self.pair(p));
+                val (zero, half) = (self.r.has(ZERO), (a & 0xFFF) + (b & 0xFFF) > 0xFFF);
+                self.r.set_flags(zero, subtract: false, half, carry: a.checked_add(b).is_none());
+                self.r.set_hl(a +% b);
+            }
+            2 => {
+                val at = match p {
+                    0 => self.r.bc(),
+                    1 => self.r.de(),
+                    _ => self.r.hl(),
+                };
+                if p == 2 { self.r.set_hl(at +% 1); }
+                if p == 3 { self.r.set_hl(at -% 1); }
+                if code & 8 == 0 {
+                    bus.write(at, self.r.get(A));
+                } else {
+                    self.r.set(A, bus.read(at));
+                }
+            }
+            3 => {
+                bus.idle();
+                val value = self.pair(p);
+                self.set_pair(p, if code & 8 == 0 { value +% 1 } else { value -% 1 });
+            }
+            4 => {
+                val value = self.load(y, &bus) +% 1;
+                self.r.set_flags(
+                    value == 0,
+                    subtract: false,
+                    half: value & 0xF == 0,
+                    carry: self.r.has(CARRY),
+                );
+                self.store(y, value, &bus);
+            }
+            5 => {
+                val value = self.load(y, &bus) -% 1;
+                self.r.set_flags(
+                    value == 0,
+                    subtract: true,
+                    half: value & 0xF == 0xF,
+                    carry: self.r.has(CARRY),
+                );
+                self.store(y, value, &bus);
+            }
+            6 => {
+                val value = self.next(&bus);
+                self.store(y, value, &bus);
+            }
+            _ => self.accumulator(y),
+        }
+    }
+
+    /// The instructions C0 to FF.
+    fn run_last<M: Bus>(mut self, code: Byte, y: Int, z: Int, mut bus: M) -> () {
+        val p = y / 2;
+        match code {
+            0xC0 | 0xC8 | 0xD0 | 0xD8 => {
+                bus.idle();
+                if self.holds(y) { self.jump_back(&bus); }
+            }
+            0xC9 => self.jump_back(&bus),
+            0xD9 => {
+                self.jump_back(&bus);
+                self.interrupts = true;
+            }
+            0xE0 => {
+                val at = 0xFF00 | UInt16(self.next(&bus));
+                bus.write(at, self.r.get(A));
+            }
+            0xF0 => {
+                val at = 0xFF00 | UInt16(self.next(&bus));
+                self.r.set(A, bus.read(at));
+            }
+            0xE2 => bus.write(0xFF00 | UInt16(self.r.get(C)), self.r.get(A)),
+            0xF2 => self.r.set(A, bus.read(0xFF00 | UInt16(self.r.get(C)))),
+            0xEA => {
+                val at = self.next_word(&bus);
+                bus.write(at, self.r.get(A));
+            }
+            0xFA => {
+                val at = self.next_word(&bus);
+                self.r.set(A, bus.read(at));
+            }
+            0xE8 => {
+                val sum = self.sp_plus(&bus);
+                bus.idle();
+                bus.idle();
+                self.sp = sum;
+            }
+            0xF8 => {
+                val sum = self.sp_plus(&bus);
+                bus.idle();
+                self.r.set_hl(sum);
+            }
+            0xE9 => self.pc = self.r.hl(),
+            0xF9 => {
+                bus.idle();
+                self.sp = self.r.hl();
+            }
+            0xC1 | 0xD1 | 0xE1 => {
+                val value = self.pop(&bus);
+                self.set_pair(p, value);
+            }
+            0xF1 => {
+                val value = self.pop(&bus);
+                self.r.set(A, high_of(value));
+                self.r.set(F, low_of(value));
+            }
+            0xC5 | 0xD5 | 0xE5 | 0xF5 => {
+                bus.idle();
+                val value = if p == 3 { word(self.r.get(A), self.r.get(F)) } else { self.pair(p) };
+                self.push(value, &bus);
+            }
+            0xC3 => self.jump(true, &bus),
+            0xC2 | 0xCA | 0xD2 | 0xDA => self.jump(self.holds(y), &bus),
+            0xCD => self.call(true, &bus),
+            0xC4 | 0xCC | 0xD4 | 0xDC => self.call(self.holds(y), &bus),
+            0xCB => {
+                val second = self.next(&bus);
+                self.run_bits(second, &bus);
+            }
+            0xF3 => {
+                self.interrupts = false;
+                self.allow_soon = false;
+            }
+            0xFB => self.allow_soon = true,
+            _ if z == 6 => {
+                val value = self.next(&bus);
+                self.math(y, value);
+            }
+            // RST: a call of one of eight fixed addresses.
+            _ if z == 7 => {
+                bus.idle();
+                self.push(self.pc, &bus);
+                self.pc = UInt16(8 * y);
+            }
+            _ => self.broken = code,
+        }
+    }
+
+    /// The instructions after CB, for single bits.
+    fn run_bits<M: Bus>(mut self, code: Byte, mut bus: M) -> () {
+        val y = Int(code >> 3 & 7);
+        val z = Int(code & 7);
+        val value = self.load(z, &bus);
+        val bit: Byte = 1 << y;
+        match code >> 6 {
+            0 => {
+                val result = self.shift(y, value);
+                self.store(z, result, &bus);
+            }
+            1 => self.r.set_flags(
+                value & bit == 0,
+                subtract: false,
+                half: true,
+                carry: self.r.has(CARRY),
+            ),
+            2 => self.store(z, value & ~bit, &bus),
+            _ => self.store(z, value | bit, &bus),
+        }
+    }
+
+    /// BC, DE, HL or SP.
+    fn pair(self, p: Int) -> UInt16 => match p {
+        0 => self.r.bc(),
+        1 => self.r.de(),
+        2 => self.r.hl(),
+        _ => self.sp,
+    };
+
+    fn set_pair(mut self, p: Int, value: UInt16) -> () {
+        match p {
+            0 => self.r.set_bc(value),
+            1 => self.r.set_de(value),
+            2 => self.r.set_hl(value),
+            _ => self.sp = value,
+        }
+    }
+
+    /// The conditions of jumps: not zero, zero, no carry, carry.
+    fn holds(self, condition: Int) -> Bool => match condition {
+        0 => !self.r.has(ZERO),
+        1 => self.r.has(ZERO),
+        2 => !self.r.has(CARRY),
+        _ => self.r.has(CARRY),
+    };
+
+    // ----- Jumps -----
+
+    fn jump<M: Bus>(mut self, yes: Bool, mut bus: M) -> () {
+        val to = self.next_word(&bus);
+        if yes {
+            bus.idle();
+            self.pc = to;
+        }
+    }
+
+    fn jump_near<M: Bus>(mut self, yes: Bool, mut bus: M) -> () {
+        val by = self.next(&bus);
+        if yes {
+            bus.idle();
+            self.pc = self.pc +% extended(by);
+        }
+    }
+
+    fn call<M: Bus>(mut self, yes: Bool, mut bus: M) -> () {
+        val to = self.next_word(&bus);
+        if yes {
+            bus.idle();
+            self.push(self.pc, &bus);
+            self.pc = to;
+        }
+    }
+
+    fn jump_back<M: Bus>(mut self, mut bus: M) -> () {
+        self.pc = self.pop(&bus);
+        bus.idle();
+    }
+
+    /// HALT doesn't wait when an interrupt is asked for already. If it can be
+    /// handled, HALT runs again after it. If not, the processor forgets to
+    /// move on after the next byte.
+    fn halt(mut self, pending: Bool) -> () {
+        if !pending {
+            self.halted = true;
+        } else if self.interrupts {
+            self.pc = self.pc -% 1;
+        } else {
+            self.stuck = true;
+        }
+    }
+
+    // ----- Calculations -----
+
+    /// ADD, ADC, SUB, SBC, AND, XOR, OR and CP: `value` and A give A.
+    fn math(mut self, how: Int, value: Byte) -> () {
+        val a = self.r.get(A);
+        val carry: Int = if self.r.has(CARRY) && (how == 1 || how == 3) { 1 } else { 0 };
+        match how {
+            0 | 1 => {
+                val sum = Int(a) + Int(value) + carry;
+                val half = Int(a & 0xF) + Int(value & 0xF) + carry > 0xF;
+                val result = sum.truncate<Byte>();
+                self.r.set(A, result);
+                self.r.set_flags(result == 0, subtract: false, half, carry: sum > 0xFF);
+            }
+            2 | 3 | 7 => {
+                val difference = Int(a) - Int(value) - carry;
+                val half = Int(a & 0xF) - Int(value & 0xF) - carry < 0;
+                val result = difference.truncate<Byte>();
+                // CP only compares.
+                if how != 7 { self.r.set(A, result); }
+                self.r.set_flags(result == 0, subtract: true, half, carry: difference < 0);
+            }
+            _ => {
+                val result = match how {
+                    4 => a & value,
+                    5 => a ^ value,
+                    _ => a | value,
+                };
+                self.r.set(A, result);
+                self.r.set_flags(result == 0, subtract: false, half: how == 4, carry: false);
+            }
+        }
+    }
+
+    /// RLC, RRC, RL, RR, SLA, SRA, SWAP and SRL. The bit that falls out
+    /// becomes the carry.
+    fn shift(mut self, how: Int, value: Byte) -> Byte {
+        val carry: Byte = if self.r.has(CARRY) { 1 } else { 0 };
+        val (result, out) = match how {
+            0 => (value << 1 | value >> 7, value & 0x80),
+            1 => (value >> 1 | value << 7, value & 1),
+            2 => (value << 1 | carry, value & 0x80),
+            3 => (value >> 1 | carry << 7, value & 1),
+            4 => (value << 1, value & 0x80),
+            5 => (value >> 1 | value & 0x80, value & 1),
+            6 => (value << 4 | value >> 4, 0),
+            _ => (value >> 1, value & 1),
+        };
+        self.r.set_flags(result == 0, subtract: false, half: false, carry: out != 0);
+        result
+    }
+
+    /// The short instructions for A: four shifts, DAA, CPL, SCF and CCF.
+    fn accumulator(mut self, how: Int) -> () {
+        val a = self.r.get(A);
+        val (zero, carry) = (self.r.has(ZERO), self.r.has(CARRY));
+        match how {
+            0 | 1 | 2 | 3 => {
+                self.r.set(A, self.shift(how, a));
+                self.r.set_flags(
+                    zero: false,
+                    subtract: false,
+                    half: false,
+                    carry: self.r.has(CARRY),
+                );
+            }
+            4 => self.decimal(),
+            5 => {
+                self.r.set(A, ~a);
+                self.r.set_flags(zero, subtract: true, half: true, carry);
+            }
+            6 => self.r.set_flags(zero, subtract: false, half: false, carry: true),
+            _ => self.r.set_flags(zero, subtract: false, half: false, carry: !carry),
+        }
+    }
+
+    /// DAA: after adding or subtracting two numbers whose hexadecimal digits
+    /// are meant as decimal ones, corrects A so that it is such a number too.
+    fn decimal(mut self) -> () {
+        val a = self.r.get(A);
+        val subtracted = self.r.has(SUBTRACT);
+        mut carry = self.r.has(CARRY);
+        mut by: Byte = 0;
+        if self.r.has(HALF) || (!subtracted && a & 0xF > 9) { by |= 0x06; }
+        if carry || (!subtracted && a > 0x99) {
+            by |= 0x60;
+            carry = true;
+        }
+        val result = if subtracted { a -% by } else { a +% by };
+        self.r.set(A, result);
+        self.r.set_flags(result == 0, subtracted, half: false, carry);
+    }
+
+    /// SP plus the next byte, which can be negative. The flags come from
+    /// adding the lower bytes.
+    fn sp_plus<M: Bus>(mut self, mut bus: M) -> UInt16 {
+        val by = self.next(&bus);
+        val low = low_of(self.sp);
+        val half = (low & 0xF) + (by & 0xF) > 0xF;
+        self.r.set_flags(zero: false, subtract: false, half, carry: low.checked_add(by).is_none());
+        self.sp +% extended(by)
+    }
+}
+
+/// The byte as a number from -128 to 127, in 16 bits.
+fn extended(value: Byte) -> UInt16 {
+    if value < 0x80 { UInt16(value) } else { UInt16(value) | 0xFF00 }
+}

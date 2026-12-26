@@ -1,0 +1,32 @@
+/// How many cycles the screen needs for one line.
+val LINE = 114;
+
+/// The lines after the picture, in which programs prepare the next one.
+val PICTURE = 144;
+val LINES = 154;
+
+/// Which line of the picture the screen draws. The picture itself comes later.
+@derive(Copy, Eq, Debug)
+pub struct Lines { on: Bool, line: Int, cycle: Int }
+
+impl Lines {
+    pub fn new() -> Lines => Lines { on: true, line: 0, cycle: 0 };
+
+    /// One cycle of the machine. Gives whether a picture is complete.
+    pub fn cycle(mut self) -> Bool {
+        if !self.on { return false; }
+        self.cycle += 1;
+        if self.cycle < LINE { return false; }
+        self.cycle = 0;
+        self.line = (self.line + 1) % LINES;
+        self.line == PICTURE
+    }
+
+    /// The register LY.
+    pub fn line(self) -> Byte => self.line.truncate<Byte>();
+
+    /// Turned off, the screen stays at the first line.
+    pub fn turn(mut self, on: Bool) -> () {
+        if self.on != on { self = Lines { on, line: 0, cycle: 0 }; }
+    }
+}

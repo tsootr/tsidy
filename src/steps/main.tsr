@@ -1,0 +1,140 @@
+//! Compares the processor with the public tests for single instructions,
+//! https://github.com/SingleStepTests/sm83: a thousand for each instruction,
+//! with the state before and after it, and every access to the memory.
+
+import std/cli;
+import std/fs;
+import std/fs.{Path};
+import std/json;
+
+import ~/cpu.{Bus, Cpu, Registers};
+
+/// single-steps: compares the processor with public tests.
+@derive(Cli)
+struct Args {
+    /// The folder with the .json files.
+    @cli(positional) folder: Path = "foreign/sm83/v1",
+    /// Run only one of this many parts, so that several can run at once.
+    parts: Int = 1,
+    /// Which part, from 0.
+    part: Int = 0,
+}
+
+/// An address and the byte there.
+@derive(Data, Copy, Eq, Debug)
+struct Cell(Int, Int);
+
+@derive(Data)
+struct State {
+    pc: Int,
+    sp: Int,
+    a: Int,
+    b: Int,
+    c: Int,
+    d: Int,
+    e: Int,
+    f: Int,
+    h: Int,
+    l: Int,
+    ime: Int,
+    /// Whether interrupts are allowed after the next instruction.
+    @data(default) ei: Int = 0,
+    ram: List<Cell>,
+}
+
+/// One cycle: the address, the byte, and `r-m`, `-wm` or `---`.
+@derive(Data)
+struct Cycle(Option<Int>, Option<Int>, Str);
+
+@derive(Data)
+struct Case { name: Str, initial: State, final: State, cycles: List<Cycle> }
+
+@derive(Copy, Eq, Debug)
+enum Access { Read(at: Int, value: Int), Write(at: Int, value: Int), Idle }
+
+/// Memory everywhere, and a list of what the processor did with it.
+struct Recorder { memory: List<Byte>, seen: List<Access> }
+
+impl Bus for Recorder {
+    fn read(mut self, at: UInt16) -> Byte {
+        val value = self.memory[Int(at)];
+        self.seen.push(.Read(Int(at), Int(value)));
+        value
+    }
+
+    fn write(mut self, at: UInt16, value: Byte) -> () {
+        self.memory[Int(at)] = value;
+        self.seen.push(.Write(Int(at), Int(value)));
+    }
+
+    fn idle(mut self) -> () {
+        self.seen.push(.Idle);
+    }
+
+    fn pending(self) -> Byte => 0;
+
+    fn accept(mut self, interrupt: Int) -> () {}
+}
+
+fn main() -> () fails Error {
+    val args = cli.parse_or_exit<Args>();
+    mut bus = Recorder { memory: List.filled(0, 0x10000), seen: [] };
+    mut (count, wrong) = (0, 0);
+    mut files = (try fs.read_dir(args.folder)).map(fn(entry) => entry.path.copy());
+    files.sort();
+    files = files
+        .enumerate()
+        .filter(fn(f) => f.0 % args.parts == args.part)
+        .map(fn(f) => f.1.copy());
+    for file in files {
+        val cases = try json.decode<List<Case>>(try fs.read_to_str(file));
+        count += cases.len();
+        mut bad: List<Str> = [];
+        for case in cases { if difference(case, &bus) is some(text) { bad.push(text); } }
+        if bad.first() is some(text) {
+            println("{file}: {bad.len()} of {cases.len()} differ, the first: {text}");
+            wrong += bad.len();
+        }
+    }
+    println("{count} tests of {files.len()} instructions, {wrong} differ");
+}
+
+/// What is different after the instruction of `case`, if anything.
+fn difference(case: Case, mut bus: Recorder) -> Option<Str> {
+    for cell in case.initial.ram { bus.memory[cell.0] = byte(cell.1); }
+    bus.seen.clear();
+    mut cpu = cpu_of(case.initial);
+    cpu.step(&bus);
+    val want = cpu_of(case.final);
+    val text = if cpu.r != want.r || cpu.sp != want.sp || cpu.pc != want.pc {
+        some("{cpu:?}, expected {want:?}")
+    } else if cpu.interrupts != want.interrupts || cpu.allow_soon != want.allow_soon {
+        some("interrupts {cpu.interrupts}, soon {cpu.allow_soon}")
+    } else if case.final.ram.find(fn(cell) => bus.memory[cell.0] != byte(cell.1)) is some(cell) {
+        some("the memory at {cell.0} is {bus.memory[cell.0]}, expected {cell.1}")
+    } else {
+        val cycles = case.cycles.map(access);
+        // How long HALT and STOP wait depends on what follows.
+        val waits = case.name.starts_with("76") || case.name.starts_with("10");
+        if waits || bus.seen == cycles { none } else { some("{bus.seen:?}, expected {cycles:?}") }
+    };
+    text.map(fn(t) => "{case.name}: {t}")
+}
+
+fn access(cycle: Cycle) -> Access => match (cycle.0, cycle.1, cycle.2) {
+    (some(at), some(value), "r-m") => .Read(at, value),
+    (some(at), some(value), "-wm") => .Write(at, value),
+    _ => .Idle,
+};
+
+fn cpu_of(s: State) -> Cpu {
+    val (b, c, d, e) = (byte(s.b), byte(s.c), byte(s.d), byte(s.e));
+    val r = Registers.new([b, c, d, e, byte(s.h), byte(s.l), byte(s.f), byte(s.a)]);
+    mut cpu = Cpu.new(r, word(s.sp), word(s.pc));
+    cpu.interrupts = s.ime == 1;
+    cpu.allow_soon = s.ei == 1;
+    cpu
+}
+
+fn byte(n: Int) -> Byte => n.truncate<Byte>();
+fn word(n: Int) -> UInt16 => n.truncate<UInt16>();

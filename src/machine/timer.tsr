@@ -1,0 +1,85 @@
+/// Which bit of the clock moves TIMA, by the lower two bits of TAC.
+val WATCHED: [Int; 4] = [9, 3, 5, 7];
+
+/// The timer. A clock of 16 bits counts all the time, four steps in each cycle
+/// of the machine. Its upper half is DIV. TIMA goes up each time a certain bit
+/// of the clock changes from 1 to 0, so writing to DIV or TAC can move it too.
+@derive(Copy, Eq, Debug)
+pub struct Timer {
+    clock: UInt16,
+    /// TIMA
+    count: Byte,
+    /// TMA: where TIMA begins again.
+    again: Byte,
+    /// TAC: whether TIMA counts, and which bit it watches.
+    control: Byte,
+    /// TIMA went over its end. It gets its new value one cycle later.
+    over: Bool,
+    /// TIMA got its new value in this cycle.
+    loaded: Bool,
+}
+
+impl Timer {
+    pub fn new(clock: UInt16) -> Timer => Timer {
+        clock,
+        count: 0,
+        again: 0,
+        control: 0,
+        over: false,
+        loaded: false,
+    };
+
+    /// One cycle of the machine. Gives whether the timer asks for an interrupt.
+    pub fn cycle(mut self) -> Bool {
+        self.loaded = self.over;
+        if self.over {
+            self.count = self.again;
+            self.over = false;
+        }
+        self.change(self.clock +% 4, self.control);
+        self.loaded
+    }
+
+    /// The registers FF04 to FF07: DIV, TIMA, TMA and TAC.
+    pub fn read(self, r: Int) -> Byte => match r {
+        0 => Byte(self.clock >> 8),
+        1 => self.count,
+        2 => self.again,
+        _ => self.control | 0xF8,
+    };
+
+    pub fn write(mut self, r: Int, value: Byte) -> () {
+        match r {
+            0 => self.change(0, self.control),
+            1 => {
+                // In the cycle of the new value, that value wins. In the one
+                // before, writing prevents it.
+                if !self.loaded {
+                    self.count = value;
+                    self.over = false;
+                }
+            }
+            2 => {
+                self.again = value;
+                if self.loaded { self.count = value; }
+            }
+            _ => self.change(self.clock, value & 7),
+        }
+    }
+
+    /// Whether the watched bit is 1 and TIMA counts.
+    fn is_high(self) -> Bool {
+        val bit = WATCHED[Int(self.control & 3)];
+        self.control & 4 != 0 && self.clock >> bit & 1 == 1
+    }
+
+    fn change(mut self, clock: UInt16, control: Byte) -> () {
+        val before = self.is_high();
+        self.clock = clock;
+        self.control = control;
+        if before && !self.is_high() {
+            self.count = self.count +% 1;
+            self.over = self.count == 0;
+        }
+    }
+}

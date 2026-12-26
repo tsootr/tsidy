@@ -1,0 +1,14 @@
+/// What the processor is connected to. Every call takes one cycle of the
+/// machine, of which there are 1,048,576 in a second. So the other parts see
+/// each access at the right time.
+pub trait Bus {
+    fn read(mut self, at: UInt16) -> Byte;
+    fn write(mut self, at: UInt16, value: Byte) -> ();
+    /// A cycle in which the processor works without the memory.
+    fn idle(mut self) -> ();
+    /// The interrupts that are asked for and allowed, one bit for each. Takes
+    /// no time.
+    fn pending(self) -> Byte;
+    /// The processor begins to handle the interrupt with this number, 0 to 4.
+    fn accept(mut self, interrupt: Int) -> ();
+}

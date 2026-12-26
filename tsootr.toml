@@ -1,0 +1,14 @@
+[package]
+name = "tsidy"
+version = "0.1.0"
+edition = "2026"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "tsidy"
+main = "src/main.tsr"
+
+# Runs the public tests for single instructions.
+[[bin]]
+name = "single-steps"
+main = "src/steps/main.tsr"

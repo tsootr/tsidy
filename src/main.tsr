@@ -1,0 +1,73 @@
+import std/cli;
+import std/fs;
+import std/fs.{Path};
+
+import ~/machine.{Machine, SECOND};
+import ~/verdict;
+
+/// tsidy: an emulator of the first Game Boy.
+@derive(Cli, Eq, Debug)
+@cli(version: "0.1.0")
+pub enum Command {
+    /// Runs a cartridge, and shows what it sends through the cable.
+    Run(RunArgs),
+    /// Runs test programs, and shows which ones pass.
+    Check(CheckArgs),
+}
+
+@derive(Cli, Eq, Debug)
+pub struct RunArgs {
+    /// The cartridge: a .gb file.
+    @cli(positional) file: Path,
+    /// How long to run, in seconds of the Game Boy.
+    seconds: Int = 10,
+}
+
+@derive(Cli, Eq, Debug)
+pub struct CheckArgs {
+    /// The programs: .gb files, or folders with such files.
+    @cli(positional) files: List<Path>,
+    /// How long each may take, in seconds of the Game Boy.
+    seconds: Int = 60,
+}
+
+fn main() -> () fails Error {
+    try run(cli.parse_or_exit<Command>())
+}
+
+/// Runs one command. Tests call it with the capabilities they choose.
+pub fn run(cmd: Command) -> () fails Error with Fs, Stdio {
+    match cmd {
+        .Run(args) => {
+            mut m = try Machine.new(try fs.read(args.file));
+            for _ in 0..args.seconds * SECOND { m.step(); }
+            println(verdict.text_of(m.parts.sent));
+        }
+        .Check(args) => try check(args),
+    }
+}
+
+fn check(args: CheckArgs) -> () fails Error with Fs, Stdio {
+    mut files: List<Path> = [];
+    for path in args.files {
+        if (try fs.metadata(path)).kind is .Dir {
+            for entry in try fs.walk(path) {
+                if "{entry.path}".ends_with(".gb") { files.push(entry.path.copy()); }
+            }
+        } else {
+            files.push(path.copy());
+        }
+    }
+    mut passed = 0;
+    for file in files {
+        match verdict.verdict(try fs.read(file), args.seconds) catch e { .Failed("{e}") } {
+            .Passed => {
+                passed += 1;
+                println("passed  {file}");
+            }
+            .Failed(why) => println("FAILED  {file}: {why.trim()}"),
+            .Silent => println("silent  {file}"),
+        }
+    }
+    println("{passed} of {files.len()} passed");
+}

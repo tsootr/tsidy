@@ -1,0 +1,211 @@
+import ~/cpu.{Bus};
+
+/// The numbers of the interrupts. The lowest one goes first.
+val PICTURE_DONE = 0;
+val TIMER = 2;
+val SERIAL = 3;
+val KEY = 4;
+
+/// How many cycles a byte takes through the cable.
+val SEND = 1024;
+
+/// How many bytes describe the objects on the screen.
+val OBJECTS = 160;
+
+/// Copies 160 bytes to the memory of the objects, one in each cycle ("OAM
+/// DMA"). `at` is the number of the next byte.
+@derive(Plain, Eq, Debug)
+struct Copying { from: UInt16, at: Int }
+
+/// Everything that the processor is connected to.
+@derive(Copy, Eq, Debug)
+pub struct Parts {
+    cartridge: Cartridge,
+    /// 8000 to 9FFF: the pictures.
+    video: List<Byte>,
+    /// C000 to DFFF
+    work: List<Byte>,
+    /// FE00 to FE9F
+    objects: List<Byte>,
+    /// FF00 to FFFF: the registers that nothing here handles, and the fast
+    /// memory from FF80.
+    high: List<Byte>,
+    timer: Timer,
+    keys: Keys,
+    lines: Lines,
+    /// The interrupts that were asked for (FF0F).
+    asked: Byte,
+    copying: Option<Copying>,
+    /// The next copy, and the cycles until it begins.
+    waiting: Option<(Int, Copying)>,
+    /// The cycles until the byte in the cable is sent.
+    sending: Int,
+    /// What the program sent through the cable.
+    pub sent: List<Byte>,
+}
+
+impl Parts {
+    pub fn new(own cartridge: Cartridge) -> Parts {
+        mut high: List<Byte> = List.filled(0, 0x100);
+        // The registers of the sound and the screen, as the start program of
+        // the Game Boy leaves them.
+        for (at, value) in [(0x40, 0x91), (0x41, 0x85), (0x46, 0xFF), (0x47, 0xFC)] {
+            high[at] = value;
+        }
+        Parts {
+            cartridge,
+            video: List.filled(0, 0x2000),
+            work: List.filled(0, 0x2000),
+            objects: List.filled(0, OBJECTS),
+            high,
+            timer: Timer.new(0xABC8),
+            keys: Keys.new(),
+            lines: Lines.new(),
+            asked: 1,
+            copying: none,
+            waiting: none,
+            sending: 0,
+            sent: [],
+        }
+    }
+
+    pub fn set_key(mut self, key: Key, down: Bool) -> () {
+        if self.keys.set(key, down) { self.ask(KEY); }
+    }
+
+    fn ask(mut self, interrupt: Int) -> () {
+        self.asked |= 1 << interrupt;
+    }
+
+    /// One cycle of everything but the processor.
+    fn cycle(mut self) -> () {
+        if self.timer.cycle() { self.ask(TIMER); }
+        if self.lines.cycle() { self.ask(PICTURE_DONE); }
+        if self.sending > 0 {
+            self.sending -= 1;
+            if self.sending == 0 {
+                // Nobody is at the other end of the cable.
+                self.high[1] = 0xFF;
+                self.high[2] &= 0x7F;
+                self.ask(SERIAL);
+            }
+        }
+        self.copy_object();
+    }
+
+    fn copy_object(mut self) -> () {
+        if self.copying is some(c) {
+            self.objects[c.at] = self.peek(c.from +% UInt16(c.at));
+            self.copying = if c.at + 1 < OBJECTS {
+                some(Copying { from: c.from, at: c.at + 1 })
+            } else {
+                none
+            };
+        }
+        if self.waiting is some((cycles, next)) {
+            if cycles == 0 {
+                self.copying = next;
+                self.waiting = none;
+            } else {
+                self.waiting = (cycles - 1, next);
+            }
+        }
+    }
+
+    /// The byte at an address, without taking time.
+    pub fn peek(self, address: UInt16) -> Byte {
+        val at = Int(address);
+        match at >> 12 {
+            0..=7 => self.cartridge.read(at),
+            8 | 9 => self.video[at - 0x8000],
+            0xA | 0xB => self.cartridge.read_ram(at - 0xA000),
+            // The memory shows up twice.
+            0xC..=0xE => self.work[at & 0x1FFF],
+            _ if at < 0xFE00 => self.work[at & 0x1FFF],
+            _ if at < 0xFE00 + OBJECTS => self.objects[at - 0xFE00],
+            _ if at < 0xFF00 => 0,
+            _ => self.register(at - 0xFF00),
+        }
+    }
+
+    /// The registers from FF00. Bits that don't exist are 1.
+    fn register(self, r: Int) -> Byte => match r {
+        0x00 => self.keys.read(),
+        0x01 => self.high[1],
+        0x02 => self.high[2] | 0x7E,
+        0x04..=0x07 => self.timer.read(r - 4),
+        0x0F => self.asked | 0xE0,
+        0x41 => self.high[r] | 0x80,
+        0x44 => self.lines.line(),
+        0x40..=0x4B => self.high[r],
+        0x80..=0xFF => self.high[r],
+        _ => 0xFF,
+    };
+
+    fn put(mut self, address: UInt16, value: Byte) -> () {
+        val at = Int(address);
+        match at >> 12 {
+            0..=7 => self.cartridge.write(at, value),
+            8 | 9 => self.video[at - 0x8000] = value,
+            0xA | 0xB => self.cartridge.write_ram(at - 0xA000, value),
+            0xC..=0xE => self.work[at & 0x1FFF] = value,
+            _ if at < 0xFE00 => self.work[at & 0x1FFF] = value,
+            _ if at < 0xFE00 + OBJECTS => self.objects[at - 0xFE00] = value,
+            _ if at < 0xFF00 => {}
+            _ => self.set_register(at - 0xFF00, value),
+        }
+    }
+
+    fn set_register(mut self, r: Int, value: Byte) -> () {
+        match r {
+            0x00 => self.keys.write(value),
+            0x02 => {
+                self.high[r] = value;
+                // Sending begins, with the clock of this Game Boy.
+                if value & 0x81 == 0x81 {
+                    self.sent.push(self.high[1]);
+                    self.sending = SEND;
+                }
+            }
+            0x04..=0x07 => self.timer.write(r - 4, value),
+            0x0F => self.asked = value & 0x1F,
+            0x40 => {
+                self.high[r] = value;
+                self.lines.turn(value & 0x80 != 0);
+            }
+            0x44 => {}
+            0x46 => {
+                self.high[r] = value;
+                // What is above the memory of the program reads it again.
+                val page = if value < 0xE0 { value } else { value - 0x20 };
+                self.waiting = (1, Copying { from: UInt16(page) << 8, at: 0 });
+            }
+            _ => self.high[r] = value,
+        }
+    }
+
+    /// While objects are copied, the processor can't reach their memory.
+    fn is_blocked(self, at: UInt16) -> Bool => self.copying is some(_) && at in 0xFE00..0xFF00;
+}
+
+impl Bus for Parts {
+    fn read(mut self, at: UInt16) -> Byte {
+        self.cycle();
+        if self.is_blocked(at) { 0xFF } else { self.peek(at) }
+    }
+
+    fn write(mut self, at: UInt16, value: Byte) -> () {
+        self.cycle();
+        if !self.is_blocked(at) { self.put(at, value); }
+    }
+
+    fn idle(mut self) -> () {
+        self.cycle();
+    }
+
+    fn pending(self) -> Byte => self.asked & self.high[0xFF] & 0x1F;
+
+    fn accept(mut self, interrupt: Int) -> () {
+        self.asked &= ~(1 << interrupt);
+    }
+}
