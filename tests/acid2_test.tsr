@@ -1,0 +1,16 @@
+//! The public test picture `dmg-acid2`, by Matt Currie (MIT licence, in the
+//! folder `acid2`).
+
+import ~/machine.{Machine};
+import ~/screen.{HEIGHT, WIDTH};
+
+test "the test picture is right, point by point" {
+    mut m = try Machine.new(comptime.embed_bytes("tests/acid2/dmg-acid2.gb"));
+    val shades = m.after_pictures(8);
+    // The image begins with 15 bytes that say its size.
+    val image = comptime.embed_bytes("tests/acid2/dmg-acid2.pgm");
+    val different = (0..WIDTH * HEIGHT).filter(
+        fn(at) => 3 - image[15 + at] / 0x55 != shades[at],
+    ).collect();
+    expect_eq(different, []);
+}

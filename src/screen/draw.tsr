@@ -1,0 +1,146 @@
+/// How many cycles drawing takes at least.
+val SHORTEST = 43;
+
+/// How many objects a line shows.
+val PER_LINE = 10;
+
+/// An object. Its position is that of the lower right corner of a tile whose
+/// upper left corner would be at (0, 0).
+@derive(Plain, Eq, Debug)
+struct Object { y: Int, x: Int, tile: Int, flags: Byte }
+
+impl Object {
+    fn is_behind(self) -> Bool => self.flags & 0x80 != 0;
+    fn is_upside_down(self) -> Bool => self.flags & 0x40 != 0;
+    fn is_mirrored(self) -> Bool => self.flags & 0x20 != 0;
+    fn palette(self) -> Int => Int(self.flags >> 4 & 1);
+}
+
+impl Screen {
+    /// Draws the line, and gives how many cycles that takes.
+    fn draw(mut self) -> Int {
+        // The number of each point in its tile. Objects can hide behind all but 0.
+        mut points: [Byte; WIDTH] = [0; WIDTH];
+        if self.line == Int(self.window_y) { self.window = true; }
+        val left = Int(self.window_x) - 7;
+        mut has_window = false;
+        if self.control & 1 != 0 {
+            val y = (self.line + Int(self.scroll_y)) & 0xFF;
+            self.draw_map(&points, 0, self.control & 8 != 0, Int(self.scroll_x), y);
+            has_window = self.window && self.control & 0x20 != 0 && left < WIDTH;
+            if has_window {
+                val second = self.control & 0x40 != 0;
+                self.draw_map(&points, left.max(0), second, (-left).max(0), self.window_line);
+                self.window_line += 1;
+            }
+        }
+        val start = self.line * WIDTH;
+        for x in 0..WIDTH { self.shades[start + x] = shade(self.background, points[x]); }
+        val fine = Int(self.scroll_x & 7);
+        mut cycles = SHORTEST + (fine + 3) / 4;
+        if has_window { cycles += 1; }
+        if self.control & 2 != 0 {
+            val objects = self.objects_of_line();
+            self.draw_objects(objects, points);
+            cycles += pauses(objects, fine) / 4;
+        }
+        cycles
+    }
+
+    /// Draws a line of a map from the point `x` of the screen to its right
+    /// end. (`column`, `row`) is the first point of the map.
+    fn draw_map(
+        self,
+        mut points: [Byte; WIDTH],
+        x: Int,
+        second: Bool,
+        column: Int,
+        row: Int,
+    ) -> () {
+        val tiles = (if second { 0x1C00 } else { 0x1800 }) + (row >> 3) * 32;
+        mut to = x;
+        mut from = column;
+        while to < WIDTH {
+            val number = Int(self.video[tiles + (from >> 3 & 31)]);
+            // With bit 4 off, the tiles 0 to 127 are behind the others.
+            val at = if self.control & 0x10 != 0 || number >= 128 { number } else { number + 256 };
+            val low = self.video[at * 16 + (row & 7) * 2];
+            val high = self.video[at * 16 + (row & 7) * 2 + 1];
+            mut bit = 7 - (from & 7);
+            while bit >= 0 && to < WIDTH {
+                points[to] = point(low, high, bit);
+                to += 1;
+                bit -= 1;
+            }
+            from = (from | 7) + 1;
+        }
+    }
+
+    fn height(self) -> Int => if self.control & 4 != 0 { 16 } else { 8 };
+
+    /// The first ten objects that the line meets, those in front first.
+    fn objects_of_line(self) -> List<Object> {
+        val height = self.height();
+        mut found: List<Object> = [];
+        for n in 0..40 {
+            val y = Int(self.objects[n * 4]);
+            if self.line + 16 < y || self.line + 16 >= y + height { continue; }
+            found.push(Object {
+                y,
+                x: Int(self.objects[n * 4 + 1]),
+                tile: Int(self.objects[n * 4 + 2]),
+                flags: self.objects[n * 4 + 3],
+            });
+            if found.len() == PER_LINE { break; }
+        }
+        // Objects at the same place stay in the order of the memory.
+        found.sort_by_key(fn(o) => o.x);
+        found
+    }
+
+    fn draw_objects(mut self, objects: List<Object>, points: [Byte; WIDTH]) -> () {
+        mut taken: [Bool; WIDTH] = [false; WIDTH];
+        val height = self.height();
+        for o in objects {
+            val from_top = self.line + 16 - o.y;
+            val row = if o.is_upside_down() { height - 1 - from_top } else { from_top };
+            // An object of 16 lines has two tiles, and the first one is even.
+            val tile = if height == 16 { o.tile & 0xFE } else { o.tile };
+            val low = self.video[tile * 16 + row * 2];
+            val high = self.video[tile * 16 + row * 2 + 1];
+            for n in 0..8 {
+                val x = o.x - 8 + n;
+                if x < 0 || x >= WIDTH || taken[x] { continue; }
+                val p = point(low, high, if o.is_mirrored() { n } else { 7 - n });
+                // The point 0 of an object is transparent.
+                if p == 0 { continue; }
+                taken[x] = true;
+                if o.is_behind() && points[x] != 0 { continue; }
+                self.shades[self.line * WIDTH + x] = shade(self.palettes[o.palette()], p);
+            }
+        }
+    }
+}
+
+/// The number of a point, from the two bytes of a tile for its line.
+fn point(low: Byte, high: Byte, bit: Int) -> Byte => (low >> bit & 1) | (high >> bit & 1) << 1;
+
+/// The shade that a palette gives to the number of a point.
+fn shade(palette: Byte, point: Byte) -> Byte => palette >> Int(point) * 2 & 3;
+
+/// How long drawing pauses for the objects, in quarters of a cycle. Each one
+/// needs six, and the first one over a tile waits for the background as well.
+fn pauses(objects: List<Object>, fine: Int) -> Int {
+    mut sum = 0;
+    mut last = -1;
+    for o in objects {
+        if o.x >= WIDTH + 8 { continue; }
+        val x = o.x + fine;
+        sum += 6;
+        if x >> 3 != last {
+            last = x >> 3;
+            sum += if o.x == 0 { 5 } else { (5 - (x & 7)).max(0) };
+        }
+    }
+    sum
+}

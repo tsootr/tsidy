@@ -1,7 +1,8 @@
 import ~/cpu.{Bus};
+import ~/screen.{Screen};
 
-/// The numbers of the interrupts. The lowest one goes first.
-val PICTURE_DONE = 0;
+/// The numbers of the interrupts. The lowest one goes first. 0 and 1 are those
+/// of the screen.
 val TIMER = 2;
 val SERIAL = 3;
 val KEY = 4;
@@ -21,18 +22,14 @@ struct Copying { from: UInt16, at: Int }
 @derive(Copy, Eq, Debug)
 pub struct Parts {
     cartridge: Cartridge,
-    /// 8000 to 9FFF: the pictures.
-    video: List<Byte>,
     /// C000 to DFFF
     work: List<Byte>,
-    /// FE00 to FE9F
-    objects: List<Byte>,
     /// FF00 to FFFF: the registers that nothing here handles, and the fast
     /// memory from FF80.
     high: List<Byte>,
     timer: Timer,
     keys: Keys,
-    lines: Lines,
+    pub screen: Screen,
     /// The interrupts that were asked for (FF0F).
     asked: Byte,
     copying: Option<Copying>,
@@ -47,20 +44,15 @@ pub struct Parts {
 impl Parts {
     pub fn new(own cartridge: Cartridge) -> Parts {
         mut high: List<Byte> = List.filled(0, 0x100);
-        // The registers of the sound and the screen, as the start program of
-        // the Game Boy leaves them.
-        for (at, value) in [(0x40, 0x91), (0x41, 0x85), (0x46, 0xFF), (0x47, 0xFC)] {
-            high[at] = value;
-        }
+        // As the start program of the Game Boy leaves it.
+        high[0x46] = 0xFF;
         Parts {
             cartridge,
-            video: List.filled(0, 0x2000),
             work: List.filled(0, 0x2000),
-            objects: List.filled(0, OBJECTS),
             high,
             timer: Timer.new(0xABC8),
             keys: Keys.new(),
-            lines: Lines.new(),
+            screen: Screen.new(),
             asked: 1,
             copying: none,
             waiting: none,
@@ -80,7 +72,7 @@ impl Parts {
     /// One cycle of everything but the processor.
     fn cycle(mut self) -> () {
         if self.timer.cycle() { self.ask(TIMER); }
-        if self.lines.cycle() { self.ask(PICTURE_DONE); }
+        self.asked |= self.screen.step();
         if self.sending > 0 {
             self.sending -= 1;
             if self.sending == 0 {
@@ -95,7 +87,8 @@ impl Parts {
 
     fn copy_object(mut self) -> () {
         if self.copying is some(c) {
-            self.objects[c.at] = self.peek(c.from +% UInt16(c.at));
+            val value = self.peek(c.from +% UInt16(c.at));
+            self.screen.copy_object(c.at, value);
             self.copying = if c.at + 1 < OBJECTS {
                 some(Copying { from: c.from, at: c.at + 1 })
             } else {
@@ -117,12 +110,12 @@ impl Parts {
         val at = Int(address);
         match at >> 12 {
             0..=7 => self.cartridge.read(at),
-            8 | 9 => self.video[at - 0x8000],
+            8 | 9 => self.screen.read_video(at - 0x8000),
             0xA | 0xB => self.cartridge.read_ram(at - 0xA000),
             // The memory shows up twice.
             0xC..=0xE => self.work[at & 0x1FFF],
             _ if at < 0xFE00 => self.work[at & 0x1FFF],
-            _ if at < 0xFE00 + OBJECTS => self.objects[at - 0xFE00],
+            _ if at < 0xFE00 + OBJECTS => self.screen.read_object(at - 0xFE00),
             _ if at < 0xFF00 => 0,
             _ => self.register(at - 0xFF00),
         }
@@ -135,9 +128,8 @@ impl Parts {
         0x02 => self.high[2] | 0x7E,
         0x04..=0x07 => self.timer.read(r - 4),
         0x0F => self.asked | 0xE0,
-        0x41 => self.high[r] | 0x80,
-        0x44 => self.lines.line(),
-        0x40..=0x4B => self.high[r],
+        0x46 => self.high[r],
+        0x40..=0x4B => self.screen.read(r),
         0x80..=0xFF => self.high[r],
         _ => 0xFF,
     };
@@ -146,11 +138,11 @@ impl Parts {
         val at = Int(address);
         match at >> 12 {
             0..=7 => self.cartridge.write(at, value),
-            8 | 9 => self.video[at - 0x8000] = value,
+            8 | 9 => self.screen.write_video(at - 0x8000, value),
             0xA | 0xB => self.cartridge.write_ram(at - 0xA000, value),
             0xC..=0xE => self.work[at & 0x1FFF] = value,
             _ if at < 0xFE00 => self.work[at & 0x1FFF] = value,
-            _ if at < 0xFE00 + OBJECTS => self.objects[at - 0xFE00] = value,
+            _ if at < 0xFE00 + OBJECTS => self.screen.write_object(at - 0xFE00, value),
             _ if at < 0xFF00 => {}
             _ => self.set_register(at - 0xFF00, value),
         }
@@ -169,17 +161,13 @@ impl Parts {
             }
             0x04..=0x07 => self.timer.write(r - 4, value),
             0x0F => self.asked = value & 0x1F,
-            0x40 => {
-                self.high[r] = value;
-                self.lines.turn(value & 0x80 != 0);
-            }
-            0x44 => {}
             0x46 => {
                 self.high[r] = value;
                 // What is above the memory of the program reads it again.
                 val page = if value < 0xE0 { value } else { value - 0x20 };
                 self.waiting = (1, Copying { from: UInt16(page) << 8, at: 0 });
             }
+            0x40..=0x4B => self.asked |= self.screen.write(r, value),
             _ => self.high[r] = value,
         }
     }

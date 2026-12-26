@@ -1,0 +1,268 @@
+pub val WIDTH = 160;
+pub val HEIGHT = 144;
+
+/// The lines of a picture, with those in which programs prepare the next one.
+val LINES = 154;
+
+/// How many cycles a line takes.
+val LINE = 114;
+
+/// The cycle of a line in which drawing begins. Before it, the screen looks
+/// for the objects of the line.
+val DRAW = 21;
+
+/// The cycle of the first line in which the screen begins when it is turned on.
+val TURNED_ON = 1;
+
+/// What the screen asks the processor for: bits of the register IF.
+val PICTURE_DONE: Byte = 1;
+val STATUS: Byte = 2;
+
+/// What the screen does, in the order of the numbers in the register STAT.
+@derive(Plain, Eq, Debug)
+enum Mode { AfterLine, AfterPicture, Searching, Drawing }
+
+impl Mode {
+    fn number(self) -> Byte => match self {
+        .AfterLine => 0,
+        .AfterPicture => 1,
+        .Searching => 2,
+        .Drawing => 3,
+    };
+
+    /// Whether the screen uses the memory of the objects.
+    fn uses_objects(self) -> Bool => self == .Searching || self == .Drawing;
+}
+
+/// The screen, with the memory for its pictures. It draws a line at once, when
+/// the Game Boy begins to draw it.
+@derive(Copy, Eq, Debug)
+pub struct Screen {
+    /// 8000 to 9FFF: tiles of 8×8 points, and two maps of 32×32 tiles.
+    video: List<Byte>,
+    /// FE00 to FE9F: four bytes for each of 40 objects.
+    objects: List<Byte>,
+    /// LCDC: bit 7 turns the screen on, and the others say what it shows.
+    control: Byte,
+    /// The bits 3 to 6 of STAT: what leads to an interrupt.
+    wanted: Byte,
+    scroll_y: Byte,
+    scroll_x: Byte,
+    /// LYC: the line that a program waits for.
+    awaited: Byte,
+    background: Byte,
+    palettes: [Byte; 2],
+    window_y: Byte,
+    window_x: Byte,
+    line: Int,
+    cycle: Int,
+    /// The cycle in which the line is drawn.
+    drawn: Int,
+    /// The line after the screen was turned on is different.
+    first: Bool,
+    /// Whether the line is the one that the program waits for.
+    reached: Bool,
+    /// Whether something that leads to an interrupt holds. Only its beginning
+    /// asks for one.
+    holds: Bool,
+    /// Whether the window begins in this picture, and its next line.
+    window: Bool,
+    window_line: Int,
+    /// The shades of all points, line by line: 0 is white and 3 is black.
+    pub shades: List<Byte>,
+    /// How many pictures are complete.
+    pub pictures: Int,
+}
+
+impl Screen {
+    /// The screen as the start program of the Game Boy leaves it.
+    pub fn new() -> Screen => Screen {
+        video: List.filled(0, 0x2000),
+        objects: List.filled(0, 160),
+        control: 0x91,
+        wanted: 0,
+        scroll_y: 0,
+        scroll_x: 0,
+        awaited: 0,
+        background: 0xFC,
+        palettes: [0xFF, 0xFF],
+        window_y: 0,
+        window_x: 0,
+        line: LINES - 1,
+        cycle: 100,
+        drawn: LINE,
+        first: false,
+        reached: true,
+        holds: false,
+        window: false,
+        window_line: 0,
+        shades: List.filled(0, WIDTH * HEIGHT),
+        pictures: 0,
+    };
+
+    fn is_on(self) -> Bool => self.control & 0x80 != 0;
+
+    /// One cycle of the machine. Gives the interrupts that it asks for.
+    pub fn step(mut self) -> Byte {
+        if !self.is_on() { return 0; }
+        self.cycle += 1;
+        if self.cycle == LINE {
+            self.cycle = 0;
+            self.first = false;
+            self.line = (self.line + 1) % LINES;
+        }
+        if self.line < HEIGHT && self.cycle == DRAW { self.drawn = DRAW + self.draw(); }
+        if self.line == HEIGHT && self.cycle == 1 {
+            self.pictures += 1;
+            self.window = false;
+            self.window_line = 0;
+            return PICTURE_DONE | self.look();
+        }
+        self.look()
+    }
+
+    fn wants(self, bit: Int) -> Bool => self.wanted >> bit & 1 == 1;
+
+    /// Whether an interrupt begins now.
+    fn look(mut self) -> Byte {
+        self.reached = self.compared() == some(Int(self.awaited));
+        val holds = (self.wants(6) && self.reached)
+            || (self.wants(5) && self.begins())
+            || (self.wants(4) && self.mode() == .AfterPicture)
+            || (self.wants(3) && self.mode() == .AfterLine);
+        val asks = holds && !self.holds;
+        self.holds = holds;
+        if asks { STATUS } else { 0 }
+    }
+
+    /// Whether the search for objects begins, which also happens once after
+    /// the picture.
+    fn begins(self) -> Bool => self.cycle == 1 && self.line <= HEIGHT && !self.first;
+
+    /// The line that is compared with LYC. For a moment, there is none.
+    fn compared(self) -> Option<Int> => match (self.line, self.cycle) {
+        (0, _) => 0,
+        (_, 0) => none,
+        (153, 1) => 153,
+        (153, 2) => none,
+        (153, _) => 0,
+        (line, _) => line,
+    };
+
+    fn mode(self) -> Mode {
+        if !self.is_on() { return .AfterLine; }
+        if self.line >= HEIGHT {
+            return if self.line == HEIGHT && self.cycle == 0 { .AfterLine } else { .AfterPicture };
+        }
+        if self.cycle == 0 || (self.first && self.cycle < DRAW) {
+            .AfterLine
+        } else if self.cycle < DRAW {
+            .Searching
+        } else if self.cycle < self.drawn {
+            .Drawing
+        } else {
+            .AfterLine
+        }
+    }
+
+    /// The registers from FF40 to FF4B, but FF46.
+    pub fn read(self, r: Int) -> Byte => match r {
+        0x40 => self.control,
+        0x41 => 0x80 | self.wanted | (if self.reached { 4 } else { 0 }) | self.mode().number(),
+        0x42 => self.scroll_y,
+        0x43 => self.scroll_x,
+        // The last line soon counts as the first one.
+        0x44 => if self.line == 153 && self.cycle > 0 { 0 } else { self.line.truncate<Byte>() }
+        0x45 => self.awaited,
+        0x47 => self.background,
+        0x48 | 0x49 => self.palettes[r - 0x48],
+        0x4A => self.window_y,
+        0x4B => self.window_x,
+        _ => 0xFF,
+    };
+
+    /// Writes a register. Gives the interrupts that it asks for.
+    pub fn write(mut self, r: Int, value: Byte) -> Byte {
+        match r {
+            0x40 => self.turn(value),
+            0x41 => self.wanted = value & 0x78,
+            0x42 => self.scroll_y = value,
+            0x43 => self.scroll_x = value,
+            0x45 => self.awaited = value,
+            0x47 => self.background = value,
+            0x48 | 0x49 => self.palettes[r - 0x48] = value,
+            0x4A => self.window_y = value,
+            0x4B => self.window_x = value,
+            _ => {}
+        }
+        if self.is_on() { self.look() } else { 0 }
+    }
+
+    fn turn(mut self, control: Byte) -> () {
+        val was_on = self.is_on();
+        self.control = control;
+        if was_on == self.is_on() { return; }
+        self.line = 0;
+        self.drawn = LINE;
+        self.window = false;
+        self.window_line = 0;
+        if was_on {
+            self.cycle = 0;
+            self.shades = List.filled(0, WIDTH * HEIGHT);
+        } else {
+            self.cycle = TURNED_ON;
+            self.first = true;
+        }
+    }
+
+    /// Whether the screen begins to draw in the next cycle.
+    fn is_ready(self) -> Bool => self.is_on()
+        && !self.first
+        && self.line < HEIGHT
+        && self.cycle == DRAW - 1;
+
+    /// The byte at 8000 + `at`, as the processor sees it. The screen keeps the
+    /// tiles for itself while it draws, and a cycle before.
+    pub fn read_video(self, at: Int) -> Byte => if self.mode() == .Drawing || self.is_ready() {
+        0xFF
+    } else {
+        self.video[at]
+    };
+
+    pub fn write_video(mut self, at: Int, value: Byte) -> () {
+        if self.mode() != .Drawing { self.video[at] = value; }
+    }
+
+    /// The byte at FE00 + `at`, as the processor sees it. The screen keeps the
+    /// objects for itself from the beginning of a line until it is drawn.
+    pub fn read_object(self, at: Int) -> Byte {
+        val starts = self.is_on() && !self.first && self.line < HEIGHT && self.cycle == 0;
+        if self.mode().uses_objects() || starts { 0xFF } else { self.objects[at] }
+    }
+
+    /// Between searching and drawing, a write gets through.
+    pub fn write_object(mut self, at: Int, value: Byte) -> () {
+        if self.mode().uses_objects() && !self.is_ready() { return; }
+        self.objects[at] = value;
+    }
+
+    /// A byte that is copied while the processor goes on. It is never refused.
+    pub fn copy_object(mut self, at: Int, value: Byte) -> () {
+        self.objects[at] = value;
+    }
+
+    /// The first map as text. Test programs often use the code of a letter
+    /// as the number of its tile.
+    pub fn text(self) -> Str {
+        mut out = StrBuilder.new();
+        for row in 0..HEIGHT / 8 {
+            val from = 0x1800 + row * 32;
+            for at in from..from + WIDTH / 8 {
+                val c = self.video[at];
+                out.write_char(if c in 0x20..0x7F { Char.from_int(Int(c)) ?? ' ' } else { ' ' });
+            }
+            out.write("\n");
+        }
+        out.finish()
+    }
+}

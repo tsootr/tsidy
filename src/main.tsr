@@ -13,6 +13,8 @@ pub enum Command {
     Run(RunArgs),
     /// Runs test programs, and shows which ones pass.
     Check(CheckArgs),
+    /// Runs a cartridge, and writes its last picture to a file.
+    Picture(PictureArgs),
 }
 
 @derive(Cli, Eq, Debug)
@@ -31,6 +33,16 @@ pub struct CheckArgs {
     seconds: Int = 60,
 }
 
+@derive(Cli, Eq, Debug)
+pub struct PictureArgs {
+    /// The cartridge: a .gb file.
+    @cli(positional) file: Path,
+    /// The image: a .pgm file.
+    @cli(positional) to: Path,
+    /// How many pictures to run. There are about 60 in a second.
+    pictures: Int = 60,
+}
+
 fn main() -> () fails Error {
     try run(cli.parse_or_exit<Command>())
 }
@@ -44,6 +56,10 @@ pub fn run(cmd: Command) -> () fails Error with Fs, Stdio {
             println(verdict.text_of(m.parts.sent));
         }
         .Check(args) => try check(args),
+        .Picture(args) => {
+            mut m = try Machine.new(try fs.read(args.file));
+            try fs.write(args.to, pgm(m.after_pictures(args.pictures)));
+        }
     }
 }
 

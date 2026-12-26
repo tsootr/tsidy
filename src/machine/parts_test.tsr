@@ -63,13 +63,3 @@ test "files that are no cartridge are refused" {
     bytes[0x147] = 0xFC;
     expect_err(Cartridge.new(Bytes.from(bytes)), .Unknown(kind: 0xFC));
 }
-
-test "a line has 114 cycles, and the picture is ready at line 144" {
-    mut l = Lines.new();
-    mut cycles = 1;
-    while !l.cycle() { cycles += 1; }
-    expect_eq((cycles, l.line()), (144 * 114, 144));
-    l.turn(on: false);
-    expect(!l.cycle());
-    expect_eq(l.line(), 0);
-}

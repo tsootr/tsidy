@@ -20,6 +20,7 @@ val END: Byte = 0x40;
 pub fn verdict(own rom: Bytes, seconds: Int) -> Verdict fails CartridgeError {
     mut m = try Machine.new(rom);
     mut seen = 0;
+    mut pictures = 0;
     // Each step takes at least one cycle.
     for _ in 0..seconds * SECOND {
         if m.next_code() == END {
@@ -31,6 +32,13 @@ pub fn verdict(own rom: Bytes, seconds: Int) -> Verdict fails CartridgeError {
         if m.parts.sent.len() > seen {
             seen = m.parts.sent.len();
             val text = text_of(m.parts.sent);
+            if text.contains("Passed") { return .Passed; }
+            if text.contains("Failed") { return .Failed(text); }
+        }
+        if m.parts.screen.pictures > pictures {
+            // Some programs only write to the screen.
+            pictures = m.parts.screen.pictures;
+            val text = m.parts.screen.text();
             if text.contains("Passed") { return .Passed; }
             if text.contains("Failed") { return .Failed(text); }
         }

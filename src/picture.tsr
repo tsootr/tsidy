@@ -1,0 +1,12 @@
+import ~/screen.{HEIGHT, WIDTH};
+
+/// The grey of each shade, from white to black.
+val GREY: [Byte; 4] = [0xFF, 0xAA, 0x55, 0x00];
+
+/// A picture in the format PGM, which most programs for images can open.
+fn pgm(shades: List<Byte>) -> Bytes {
+    mut out = BytesBuilder.new();
+    out.write("P5\n{WIDTH} {HEIGHT}\n255\n".to_bytes());
+    for s in shades { out.write_byte(GREY[Int(s)]); }
+    out.take()
+}

@@ -1,0 +1,97 @@
+/// A screen in which all points of tile 1 have the number 3, those of tile 2
+/// the number 1, and only the left point of each line of tile 3 is not 0.
+fn screen() -> Screen {
+    mut s = Screen.new();
+    s.write(0x40, 0);
+    for at in 16..32 { s.write_video(at, 0xFF); }
+    for row in 0..8 {
+        s.write_video(32 + row * 2, 0xFF);
+        s.write_video(48 + row * 2, 0x80);
+    }
+    s.write(0x47, 0b11_10_01_00);
+    s.write(0x48, 0b11_10_01_00);
+    s
+}
+
+/// Puts an object into the memory; (0, 0) is the upper left corner.
+fn put(mut s: Screen, n: Int, x: Int, y: Int, tile: Byte, flags: Byte = 0) -> () {
+    val values = [(y + 16).truncate<Byte>(), (x + 8).truncate<Byte>(), tile, flags];
+    for (i, b) in values.enumerate() { s.write_object(n * 4 + i, b); }
+}
+
+/// The first `n` points of the first line, after it was drawn.
+fn first_line(mut s: Screen, control: Byte, n: Int) -> List<Byte> {
+    s.write(0x40, 0x80 | control);
+    for _ in 0..100 { s.step(); }
+    s.shades[0..n]
+}
+
+test "the background moves" {
+    mut s = screen();
+    s.write_video(0x1800, 1);
+    s.write_video(0x1801, 2);
+    s.write(0x43, 5);
+    expect_eq(first_line(&s, control: 0x11, n: 12), [3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 0]);
+    s.write(0x40, 0);
+    s.write(0x43, 0);
+    s.write(0x42, 8);
+    expect_eq(first_line(&s, control: 0x11, n: 9), List.filled(0, 9));
+}
+
+test "tiles have a second place, where 128 to 255 come first" {
+    mut s = screen();
+    s.write_video(0x1000 + 16, 0xF0);
+    s.write_video(0x1800, 1);
+    expect_eq(first_line(&s, control: 0x01, n: 8), [1, 1, 1, 1, 0, 0, 0, 0]);
+}
+
+test "the window covers the background" {
+    mut s = screen();
+    s.write_video(0x1800, 1);
+    s.write_video(0x1C00, 2);
+    s.write(0x4B, 7 + 4);
+    expect_eq(first_line(&s, control: 0x71, n: 8), [3, 3, 3, 3, 1, 1, 1, 1]);
+}
+
+test "objects are transparent, turn around and hide" {
+    mut s = screen();
+    put(&s, 0, 0, 0, tile: 3);
+    put(&s, 1, 8, 0, tile: 3, flags: 0x20);
+    s.write_video(0x1802, 2);
+    // Behind the background, only its points 0 let an object through.
+    put(&s, 2, 12, 0, tile: 1, flags: 0x80);
+    val line = first_line(&s, control: 0x13, n: 20);
+    expect_eq(line[0..8], [1, 0, 0, 0, 0, 0, 0, 0]);
+    expect_eq(line[8..20], [0, 0, 0, 0, 3, 3, 3, 1, 1, 1, 1, 1]);
+}
+
+test "the object further left is in front, and a line shows ten" {
+    mut s = screen();
+    put(&s, 0, 4, 0, tile: 1);
+    put(&s, 1, 0, 0, tile: 2);
+    for n in 2..11 { put(&s, n, n * 10, 0, tile: 1); }
+    val line = first_line(&s, control: 0x13, n: 120);
+    expect_eq(line[0..12], [1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3]);
+    expect_eq((line[90], line[100]), (3, 0));
+}
+
+test "a picture has 154 lines of 114 cycles" {
+    mut s = Screen.new();
+    fn until_ready(mut s: Screen) -> Int {
+        mut cycles = 1;
+        while s.step() & 1 == 0 { cycles += 1; }
+        cycles
+    }
+    until_ready(&s);
+    expect_eq((until_ready(&s), s.read(0x44)), (154 * 114, 144));
+    s.write(0x40, 0);
+    expect_eq((s.step(), s.read(0x44), s.read(0x41) & 3), (0, 0, 0));
+}
+
+test "a line that is waited for asks once" {
+    mut s = Screen.new();
+    s.write(0x45, 3);
+    s.write(0x41, 0x40);
+    val asked = List.from_fn(5 * 114, fn(_) => Int(s.step() >> 1 & 1));
+    expect_eq((asked.sum(), s.read(0x41) & 0x40), (1, 0x40));
+}
