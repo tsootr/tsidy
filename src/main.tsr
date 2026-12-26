@@ -2,6 +2,8 @@ import std/cli;
 import std/fs;
 import std/fs.{Path};
 
+import github.com/tsootr/sdl.{Screen, Sdl};
+
 import ~/machine.{Machine, SECOND};
 import ~/verdict;
 
@@ -9,12 +11,22 @@ import ~/verdict;
 @derive(Cli, Eq, Debug)
 @cli(version: "0.1.0")
 pub enum Command {
+    /// Plays a cartridge in a window.
+    Play(PlayArgs),
     /// Runs a cartridge, and shows what it sends through the cable.
     Run(RunArgs),
     /// Runs test programs, and shows which ones pass.
     Check(CheckArgs),
     /// Runs a cartridge, and writes its last picture to a file.
     Picture(PictureArgs),
+}
+
+@derive(Cli, Eq, Debug)
+pub struct PlayArgs {
+    /// The cartridge: a .gb file.
+    @cli(positional) file: Path,
+    /// How large each point of the picture is.
+    scale: Int = 4,
 }
 
 @derive(Cli, Eq, Debug)
@@ -44,12 +56,16 @@ pub struct PictureArgs {
 }
 
 fn main() -> () fails Error {
-    try run(cli.parse_or_exit<Command>())
+    using Screen = Sdl { try run(cli.parse_or_exit<Command>()); }
 }
 
 /// Runs one command. Tests call it with the capabilities they choose.
-pub fn run(cmd: Command) -> () fails Error with Fs, Stdio {
+pub fn run(cmd: Command) -> () fails Error with Clock, Fs, Screen, Stdio {
     match cmd {
+        .Play(args) => {
+            mut m = try Machine.new(try fs.read(args.file));
+            try play(&m, "{args.file}", args.scale);
+        }
         .Run(args) => {
             mut m = try Machine.new(try fs.read(args.file));
             for _ in 0..args.seconds * SECOND { m.step(); }

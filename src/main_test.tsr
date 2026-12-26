@@ -1,7 +1,11 @@
 import std/cli;
-import std/testing.{CaptureStdio, MemFs};
+import std/testing.{CaptureStdio, FakeClock, MemFs};
+
+import github.com/tsootr/sdl.{Screen, WindowOptions};
+import github.com/tsootr/sdl/testing.{FakeScreen};
 
 import ~/machine;
+import ~/machine.{Machine};
 
 /// What `tsidy` prints with these arguments.
 fn tsidy(args: List<Str>) -> Str fails Error {
@@ -16,7 +20,9 @@ fn tsidy(args: List<Str>) -> Str fails Error {
         "tests/notes.txt": "no cartridge",
     ]);
     val io = CaptureStdio.new();
-    using Fs = files, Stdio = io { try run(try cli.parse_from<Command>(args)); }
+    using Clock = FakeClock.epoch(), Fs = files, Screen = FakeScreen.new(), Stdio = io {
+        try run(try cli.parse_from<Command>(args));
+    }
     io.stdout()
 }
 
@@ -48,5 +54,35 @@ test "a file that is no cartridge doesn't stop the others" {
             "passed  tests/good.gb",
             "1 of 2 passed",
         ],
+    );
+}
+
+test "a game is played in a window" {
+    // Shows the buttons as the lightest colour: LD A, 10; LDH (00), A;
+    // LDH A, (00); LDH (47), A; JR -10
+    val rom = machine.rom_with([0x3E, 0x10, 0xE0, 0x00, 0xF0, 0x00, 0xE0, 0x47, 0x18, 0xF6]);
+    val screen = FakeScreen.new([
+        [],
+        [],
+        [.Key(.X, down: true), .Key(.P, down: true)],
+        [],
+        [.Key(.X, down: false)],
+        [],
+        [.Key(.Escape, down: true)],
+    ]);
+    val clock = FakeClock.epoch();
+    using Clock = clock, Screen = screen {
+        mut m = try Machine.new(rom);
+        val start = Instant.now();
+        try play(&m, "keys", scale: 2);
+        expect_eq(start.elapsed(), PICTURE_TIME * 6);
+    }
+    val middles = screen.pictures().iter().map(fn(p) => p.slice(40000..40004)).to_list();
+    val up = COLOURS[3];
+    val down = COLOURS[2];
+    expect_eq(middles[1..], [up, down, down, up, up]);
+    expect_eq(
+        screen.windows(),
+        [WindowOptions { title: "keys", width: 160, height: 144, scale: 2 }],
     );
 }

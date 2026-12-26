@@ -1,0 +1,57 @@
+import github.com/tsootr/sdl;
+import github.com/tsootr/sdl.{Screen, WindowOptions};
+
+import ~/machine.{Key, Machine};
+import ~/screen.{HEIGHT, WIDTH};
+
+/// How long the Game Boy shows a picture: 70224 steps of a clock with
+/// 4194304 steps in a second.
+val PICTURE_TIME = 16_742_706ns;
+
+/// Runs the machine in a window until the user closes it.
+fn play(mut m: Machine, title: Str, scale: Int) -> () fails Error with Clock, Screen {
+    mut window = try Screen.open(WindowOptions { title, width: WIDTH, height: HEIGHT, scale });
+    mut next = Instant.now();
+    loop {
+        for e in window.events() {
+            match e {
+                .Quit | .Key(.Escape, down: true) => return,
+                .Key(key, down) => if button(key) is some(b) { m.parts.set_key(b, down); }
+            }
+        }
+        try window.show(colours(m.after_pictures(1)));
+        next = next + PICTURE_TIME;
+        val now = Instant.now();
+        // After a pause, such as a computer that slept, nothing is made up for.
+        if now > next { next = now; } else { sleep(next - now); }
+    }
+}
+
+/// The button of the Game Boy that a key of the keyboard stands for.
+fn button(key: sdl.Key) -> Option<Key> => match key {
+    .Right => some(.Right),
+    .Left => some(.Left),
+    .Up => some(.Up),
+    .Down => some(.Down),
+    .X => some(.A),
+    .Z => some(.B),
+    .Backspace | .RightShift => some(.Select),
+    .Enter => some(.Start),
+    _ => none,
+};
+
+/// Red, green and blue of each shade, from light to dark, and a byte that
+/// isn't used.
+val COLOURS: [Bytes; 4] = [
+    b"\xE0\xF8\xD0\x00",
+    b"\x88\xC0\x70\x00",
+    b"\x34\x68\x56\x00",
+    b"\x08\x18\x20\x00",
+];
+
+/// A picture for the window.
+fn colours(shades: List<Byte>) -> Bytes {
+    mut out = BytesBuilder.new();
+    for s in shades { out.write(COLOURS[Int(s)]); }
+    out.finish()
+}

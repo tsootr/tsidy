@@ -12,3 +12,6 @@ main = "src/main.tsr"
 [[bin]]
 name = "single-steps"
 main = "src/steps/main.tsr"
+
+[dependencies]
+"github.com/tsootr/sdl" = { path = "../sdl" }

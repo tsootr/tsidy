@@ -2,20 +2,28 @@
 
 An emulator of the first Game Boy, written in [Tsootr](https://github.com/tsootr/bootstrap). It is the first larger program in the language, and a test for its compiler: public test programs say whether the emulator is right.
 
-It isn't finished. It has the processor, the memory, the timer, the interrupts, the picture and simple cartridges. A window, the keys and the sound come next.
+It isn't finished. It has the processor, the memory, the timer, the interrupts, the picture, a window, the keys and simple cartridges. The sound and larger cartridges come next.
 
 ## Try it
 
-It needs the compiler from [tsootr/bootstrap](https://github.com/tsootr/bootstrap).
+It needs the compiler from [tsootr/bootstrap](https://github.com/tsootr/bootstrap), the package `sdl` in a folder beside this one, and the C library [SDL3](https://libsdl.org).
 
 ```console
 $ tsootr test                                  # Tsidy's own tests
 $ tools/foreign.sh                             # downloads the public test programs
 $ tsootr build
+$ target/debug/tsidy play game.gb              # plays a cartridge in a window
 $ target/debug/tsidy check foreign/blargg      # runs test programs
 $ target/debug/tsidy picture game.gb out.pgm   # writes a picture after 60 pictures
 $ target/debug/single-steps                    # 500,000 tests of single instructions
 ```
+
+| Game Boy | Keyboard |
+|---|---|
+| directions | arrows |
+| A, B | X, Z |
+| Start, Select | Enter, Backspace |
+| | Escape ends the game |
 
 ## What the public tests say
 
@@ -35,6 +43,7 @@ A compiled Tsidy runs almost five times as fast as a Game Boy.
 - `src/screen`: the picture. It draws a line at once, when the Game Boy begins to draw it. So a program that changes colours in the middle of a line looks different.
 - `src/verdict`: runs a test program and says how it went.
 - `src/steps`: the program `single-steps`.
+- `src/play.tsr`: the window, the keys and the speed: 59.7 pictures in a second.
 
 The machine uses no capability: the same cartridge and the same keys always give the same result.
 
