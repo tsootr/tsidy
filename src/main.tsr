@@ -27,6 +27,12 @@ pub struct PlayArgs {
     @cli(positional) file: Path,
     /// How large each point of the picture is.
     scale: Int = 4,
+    /// A recording whose keys are pressed first. The game starts without its
+    /// saved memory, and doesn't save, so that it goes the same way.
+    replay: Option<Path> = none,
+    /// Where to write a recording of the keys, at the end. The saved memory
+    /// isn't used here either.
+    record: Option<Path> = none,
 }
 
 @derive(Cli, Eq, Debug)
@@ -53,6 +59,8 @@ pub struct PictureArgs {
     @cli(positional) to: Path,
     /// How many pictures to run. There are about 60 in a second.
     pictures: Int = 60,
+    /// A recording whose keys are pressed before that.
+    replay: Option<Path> = none,
 }
 
 fn main() -> () fails Error {
@@ -64,9 +72,18 @@ pub fn run(cmd: Command) -> () fails Error with Clock, Fs, Screen, Speaker, Stdi
     match cmd {
         .Play(args) => {
             mut m = try Machine.new(try fs.read(args.file));
-            val saved = args.file.with_extension("sav");
-            try load(&m, saved);
-            try play(&m, saved, title: args.file.stem(), scale: args.scale);
+            // A recording fits only a machine that begins in the same way.
+            val alone = args.replay.is_some() || args.record.is_some();
+            val saved = if alone { none } else { some(args.file.with_extension("sav")) };
+            if saved is some(file) { try load(&m, file); }
+            val keys = try play(
+                &m,
+                try recording(args.replay),
+                saved,
+                title: args.file.stem(),
+                scale: args.scale,
+            );
+            if args.record is some(file) { try fs.write_str(file, keys.text()); }
         }
         .Run(args) => {
             mut m = try Machine.new(try fs.read(args.file));
@@ -76,10 +93,21 @@ pub fn run(cmd: Command) -> () fails Error with Clock, Fs, Screen, Speaker, Stdi
         .Check(args) => try check(args),
         .Picture(args) => {
             mut m = try Machine.new(try fs.read(args.file));
+            for keys in (try recording(args.replay)).pictures() {
+                hold(&m, keys);
+                _ = m.after_pictures(1);
+            }
+            hold(&m, []);
             try fs.write(args.to, pgm(m.after_pictures(args.pictures)));
         }
     }
 }
+
+/// The recording in a file, or an empty one.
+fn recording(file: Option<Path>) -> Recording fails Error with Fs => match file {
+    some(f) => try Recording.parse(try fs.read_to_str(f)),
+    none => Recording.new(),
+};
 
 fn check(args: CheckArgs) -> () fails Error with Fs, Stdio {
     mut files: List<Path> = [];

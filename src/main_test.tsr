@@ -76,7 +76,8 @@ test "a game is played in a window" {
     using Clock = FakeClock.epoch(), Fs = files, Screen = screen, Speaker = speaker, Stdio = CaptureStdio.new() {
         mut m = try Machine.new(rom);
         val start = Instant.now();
-        try play(&m, saved: "keys.sav", title: "keys", scale: 2);
+        val keys = try play(&m, Recording.new(), saved: some("keys.sav"), title: "keys", scale: 2);
+        expect_eq(keys.text(), "2\n2 A\n2\n");
         // Nothing waits for the fake speaker, so the pictures hurry a little.
         expect_eq(start.elapsed(), (PICTURE_TIME - 200us) * 6);
         expect(!fs.exists("keys.sav"));
@@ -113,4 +114,30 @@ test "a game is saved and continues" {
             expect_eq((saved.len(), saved[0]), (0x2000, n.truncate<Byte>()));
         }
     }
+}
+
+test "a recording presses the same keys again" {
+    val files = MemFs.with_files([
+        "game.gb": machine.rom_with([0x18, 0xFE]),
+        "keys.txt": "2\n1 A B\n1 Start\n",
+    ]);
+    // The user closes the window after five pictures.
+    val screen = FakeScreen.new([[.Key(.X, down: true)], [], [], [], [], [.Quit]]);
+    using Clock = FakeClock.epoch(), Fs = files, Screen = screen, Speaker = FakeSpeaker.new(), Stdio = CaptureStdio.new() {
+        try run(
+            try cli.parse_from<Command>([
+                "play",
+                "game.gb",
+                "--replay",
+                "keys.txt",
+                "--record",
+                "again.txt",
+            ]),
+        );
+        expect_eq(try fs.read("again.txt"), b"2\n1 A B\n1 Start\n1 A\n");
+    }
+}
+
+test "what isn't a recording" for line in ["", "A", "0 A", "-1", "3 a", "3 A  B", "3 Turbo"] {
+    expect_err(Recording.parse("5 Left\n{line}\n"), .Line(line: 2, text: line));
 }

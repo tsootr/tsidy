@@ -4,10 +4,12 @@
 #   sm83      a thousand tests for each instruction (MIT)
 #   mooneye   test programs for exact timing (MIT)
 #   blargg    test programs without a licence: never put them in a repository
+#   tobu      the game Tobu Tobu Girl by Tangram Games (code MIT; pictures, texts
+#             and music CC BY 4.0)
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
-mkdir -p foreign/sm83 foreign/mooneye foreign/blargg foreign/blargg-sound
+mkdir -p foreign/sm83 foreign/mooneye foreign/blargg foreign/blargg-sound foreign/tobu
 
 mooneye=mts-20260714-0944-31510e1
 blargg=https://raw.githubusercontent.com/retrio/gb-test-roms/master
@@ -41,3 +43,7 @@ for test in \
     "12-wave write while on"; do
     curl -fsSL "$blargg/dmg_sound/rom_singles/${test// /%20}.gb" -o "foreign/blargg-sound/$test.gb"
 done
+
+echo "tobu"
+curl -fsSL https://raw.githubusercontent.com/gbdev/database/master/entries/tobutobugirl/tobu.gb \
+    -o foreign/tobu/tobu.gb

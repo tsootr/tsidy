@@ -1,0 +1,74 @@
+import ~/machine.{Key, Machine};
+
+/// Keys that are down for a number of pictures.
+@derive(Copy, Eq, Debug)
+struct Held { pictures: Int, keys: List<Key> }
+
+/// The keys of a whole game. As text, each line has a number of pictures and
+/// the keys that are down in them: `12 Left A`.
+@derive(Copy, Eq, Debug)
+struct Recording { parts: List<Held> }
+
+/// A line that isn't part of a recording.
+@derive(Error, Eq, Debug)
+enum RecordingError {
+    @{ msg: "line {line} of the recording: expected `12 Left A`, found `{text}`" }
+    Line(line: Int, text: Str),
+}
+
+val KEYS: [Key; 8] = [.Right, .Left, .Up, .Down, .A, .B, .Select, .Start];
+
+impl Recording {
+    fn new() -> Recording => Recording { parts: [] };
+
+    fn parse(text: Str) -> Recording fails RecordingError {
+        mut out = Recording.new();
+        for n, line in text.lines().enumerate() {
+            val held = held(line) ?? fail .Line(line: n + 1, text: line);
+            out.parts.push(held);
+        }
+        out
+    }
+
+    /// Adds one picture.
+    fn add(mut self, keys: List<Key>) -> () {
+        val n = self.parts.len();
+        if n > 0 && self.parts[n - 1].keys == keys {
+            self.parts[n - 1].pictures += 1;
+        } else {
+            self.parts.push(Held { pictures: 1, keys: keys.copy() });
+        }
+    }
+
+    fn text(self) -> Str {
+        mut out = StrBuilder.new();
+        for p in self.parts {
+            out.write("{p.pictures}");
+            for k in p.keys { out.write(" {k:?}"); }
+            out.write("\n");
+        }
+        out.finish()
+    }
+
+    /// The keys of each picture, one after the other.
+    fn pictures(self) -> List<List<Key>> {
+        mut out: List<List<Key>> = [];
+        for p in self.parts { for _ in 0..p.pictures { out.push(p.keys.copy()); } }
+        out
+    }
+}
+
+fn held(line: Str) -> Option<Held> {
+    val words = line.split(" ");
+    val pictures = words[0].parse<Int>() catch { _ => return none };
+    mut keys: List<Key> = [];
+    for w in words.slice(1..words.len()) {
+        keys.push(KEYS.find(fn(k) => "{k:?}" == w) ?? return none);
+    }
+    if pictures > 0 { some(Held { pictures, keys }) } else { none }
+}
+
+/// Holds exactly these keys down.
+fn hold(mut m: Machine, keys: List<Key>) -> () {
+    for k in KEYS { m.parts.set_key(k, keys.contains(k)); }
+}

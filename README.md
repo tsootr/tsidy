@@ -32,6 +32,15 @@ A cartridge with a battery keeps its memory. Tsidy writes it to a file beside th
 | without a chip, MBC1, MBC2, MBC5 | all sizes. A cartridge that rumbles doesn't rumble |
 | MBC3 | with its clock |
 
+Tsidy always does the same with the same keys, so a list of keys is a recording of a whole game:
+
+```console
+$ target/debug/tsidy play game.gb --record keys.txt    # writes the keys at the end
+$ target/debug/tsidy play game.gb --replay keys.txt    # presses them again; then it's your turn
+```
+
+A recorded game starts without its saved memory, and isn't saved.
+
 ## What the public tests say
 
 | Tests | Passed |
@@ -43,6 +52,8 @@ A cartridge with a battery keeps its memory. Tsidy writes it to a file beside th
 | [Mooneye](https://github.com/Gekkio/mooneye-test-suite), `acceptance` | 65 of 75. Nine of the others are for other models, and one needs the start of the cable's clock |
 | Mooneye, `emulator-only`: the chips MBC1, MBC2 and MBC5 | 28 of 28 |
 
+The free game [Tobu Tobu Girl](tests/tobu) is played from start to end: `tools/whole-game.sh`.
+
 A compiled Tsidy runs more than five times as fast as a Game Boy.
 
 ## How it is built
@@ -52,6 +63,7 @@ A compiled Tsidy runs more than five times as fast as a Game Boy.
 - `src/screen`: the picture. It draws a line at once, when the Game Boy begins to draw it. So a program that changes colours in the middle of a line looks different.
 - `src/sound`: the four sound channels. The machine gives 65,536 samples in a second.
 - `src/verdict`: runs a test program and says how it went.
+- `src/recording.tsr`: the keys of a whole game.
 - `src/steps`: the program `single-steps`.
 - `src/play.tsr`: the window, the keys, the speaker, the saved game and the speed: 59.7 pictures in a second. It hurries or waits a little, so that the sound neither breaks off nor comes late.
 

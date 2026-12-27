@@ -18,9 +18,10 @@ val PAUSE = 100ms;
 /// A changed game is saved after so many pictures.
 val SAVE_EACH = 60;
 
-/// Runs the machine in a window until the user closes it. The memory of the
-/// cartridge is kept in the file `saved`.
-fn play(mut m: Machine, saved: Path, title: Str, scale: Int) -> ()
+/// Runs the machine in a window until the user closes it, and gives the keys
+/// of all pictures. The memory of the cartridge is kept in the file `saved`.
+/// The keys of `replay` come first; until its end, those of the user wait.
+fn play(mut m: Machine, replay: Recording, saved: Option<Path>, title: Str, scale: Int) -> Recording
     fails Error
     with  Clock, Fs, Screen, Speaker, Stdio
 {
@@ -29,20 +30,31 @@ fn play(mut m: Machine, saved: Path, title: Str, scale: Int) -> ()
     m.parts.sound.is_heard = speaker.sound.is_some();
     mut next = Instant.now();
     mut pictures = 0;
+    mut down: List<Key> = [];
+    mut recording = Recording.new();
+    val first = replay.pictures();
     loop {
         for e in window.events() {
             match e {
                 .Quit | .Key(.Escape, down: true) => {
-                    try save(&m, saved);
-                    return;
+                    if saved is some(file) { try save(&m, file); }
+                    return recording;
                 }
-                .Key(key, down) => if button(key) is some(b) { m.parts.set_key(b, down); }
+                .Key(key, down: is_down) => if button(key) is some(b) {
+                    down.retain(fn(k) => k != b);
+                    if is_down { down.push(b); }
+                }
             }
         }
+        val keys = first.get(pictures) ?? down.copy();
+        hold(&m, keys);
+        recording.add(keys);
         try window.show(colours(m.after_pictures(1)));
         next = next + PICTURE_TIME + try speaker.play(m.parts.sound.take());
         pictures += 1;
-        if pictures % SAVE_EACH == 0 && m.parts.cartridge.changed { try save(&m, saved); }
+        if pictures % SAVE_EACH == 0 && m.parts.cartridge.changed && saved is some(file) {
+            try save(&m, file);
+        }
         val now = Instant.now();
         if now - next > PAUSE { next = now; } else if next > now { sleep(next - now); }
     }
