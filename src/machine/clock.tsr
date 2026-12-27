@@ -1,0 +1,99 @@
+/// How many bytes a saved clock has.
+val CLOCK_SIZE = 48;
+
+val MINUTE = 60;
+val HOUR = 60 * MINUTE;
+val DAY = 24 * HOUR;
+
+/// The registers of the clock: seconds, minutes, hours, the lower eight bits
+/// of the days, and a byte with the ninth bit of the days, a bit that stops
+/// the clock, and one that says that the days went over 511.
+type Time5 = [Byte; 5];
+
+/// Which bits of each register exist.
+val BITS: Time5 = [0x3F, 0x3F, 0x1F, 0xFF, 0xC1];
+
+val STOPS: Byte = 0x40;
+val OVER: Byte = 0x80;
+
+/// The clock of a cartridge. It follows the cycles of the machine, so that the
+/// same game with the same keys always sees the same time.
+@derive(Copy, Eq, Debug)
+struct Clock {
+    now: Time5,
+    /// The copy that the program reads.
+    seen: Time5,
+    /// The cycles since the last second.
+    cycles: Int,
+}
+
+impl Clock {
+    fn new() -> Clock => Clock { now: [0; 5], seen: [0; 5], cycles: 0 };
+
+    fn cycle(mut self) -> () {
+        if self.now[4] & STOPS != 0 { return; }
+        self.cycles += 1;
+        if self.cycles == SECOND {
+            self.cycles = 0;
+            self.tick();
+        }
+    }
+
+    /// One second. A register that the program set beyond its last value goes
+    /// on to the end of its bits, without moving the next one.
+    fn tick(mut self) -> () {
+        for (r, last) in [59, 59, 23].enumerate() {
+            if Int(self.now[r]) != last {
+                self.now[r] = (self.now[r] + 1) & BITS[r];
+                return;
+            }
+            self.now[r] = 0;
+        }
+        self.set_days(self.days() + 1);
+    }
+
+    fn days(self) -> Int => Int(self.now[3]) + (Int(self.now[4] & 1) << 8);
+
+    fn set_days(mut self, days: Int) -> () {
+        self.now[3] = days.truncate<Byte>();
+        self.now[4] = self.now[4] & ~1 | Byte(days >> 8 & 1);
+        if days > 511 { self.now[4] |= OVER; }
+    }
+
+    /// Lets `seconds` pass at once.
+    fn pass(mut self, seconds: Int) -> () {
+        if self.now[4] & STOPS != 0 || seconds <= 0 { return; }
+        val t = self.now;
+        val all = Int(t[0]) + Int(t[1]) * MINUTE + Int(t[2]) * HOUR + seconds;
+        self.now[0] = Byte(all % MINUTE);
+        self.now[1] = Byte(all / MINUTE % 60);
+        self.now[2] = Byte(all / HOUR % 24);
+        self.set_days(self.days() + all / DAY);
+    }
+
+    fn latch(mut self) -> () {
+        self.seen = self.now;
+    }
+
+    fn read(self, r: Int) -> Byte => if r < 5 { self.seen[r] } else { 0xFF };
+
+    fn write(mut self, r: Int, value: Byte) -> () {
+        if r >= 5 { return; }
+        self.now[r] = value & BITS[r];
+        if r == 0 { self.cycles = 0; }
+    }
+
+    /// Ten numbers of four bytes, and the time of `now` in eight.
+    fn save(self, mut out: BytesBuilder, now: Int) -> () {
+        for t in [self.now, self.seen] { for b in t { out.put_u32_le(UInt32(b)); } }
+        out.put_u64_le(UInt64(now.max(0)));
+    }
+
+    fn load(mut self, saved: Bytes, now: Int) -> () {
+        for r in 0..5 {
+            self.now[r] = saved[r * 4] & BITS[r];
+            self.seen[r] = saved[20 + r * 4] & BITS[r];
+        }
+        self.pass(now - saved.u64_le(40).truncate<Int>());
+    }
+}

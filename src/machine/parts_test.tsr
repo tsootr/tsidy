@@ -43,11 +43,23 @@ test "a program sees the half of the keys that it chooses" {
     expect_eq(k.read(), 0xDF);
 }
 
+/// A cartridge with `banks` parts, each with its number at the start.
+fn cartridge(kind: Byte, banks: Int, ram: Byte = 0) -> Cartridge fails CartridgeError {
+    mut out = BytesBuilder.new();
+    val zeros = BytesBuilder.zeros(BANK - 1).finish();
+    val head = zeros.slice(0..0x146);
+    val rest = zeros.slice(0x149..BANK - 1);
+    for bank in 0..banks {
+        out.write_byte(bank.truncate<Byte>());
+        out.write(head);
+        out.write(Bytes.from([kind, 0, ram]));
+        out.write(rest);
+    }
+    try Cartridge.new(out.finish())
+}
+
 test "a cartridge switches its parts" {
-    mut bytes: List<Byte> = List.filled(0, 0x10000);
-    bytes[0x147] = 1;
-    for bank in 0..4 { bytes[bank * 0x4000] = bank.truncate<Byte>(); }
-    mut c = try Cartridge.new(Bytes.from(bytes));
+    mut c = try cartridge(kind: 1, banks: 4);
     val seen = List.from_fn(6, fn(n) => {
         c.write(0x2000, n.truncate<Byte>());
         c.read(0x4000)
@@ -57,9 +69,80 @@ test "a cartridge switches its parts" {
     expect_eq(c.read(0), 0);
 }
 
+test "a large cartridge has more parts than one register can choose" {
+    mut one = try cartridge(kind: 1, banks: 128);
+    one.write(0x2000, 3);
+    one.write(0x4000, 2);
+    expect_eq((one.read(0), one.read(0x4000)), (0, 67));
+    one.write(0x6000, 1);
+    expect_eq((one.read(0), one.read(0x4000)), (64, 67));
+    mut five = try cartridge(kind: 0x19, banks: 512);
+    five.write(0x3000, 1);
+    five.write(0x2000, 4);
+    // The part 260 begins with 4.
+    expect_eq(five.read(0x4000), 4);
+    five.write(0x2000, 0);
+    five.write(0x3000, 0);
+    expect_eq(five.read(0x4000), 0);
+}
+
+test "the memory of a cartridge has to be opened" {
+    mut c = try cartridge(kind: 0x1B, banks: 2, ram: 3);
+    c.write_ram(5, 7);
+    expect_eq((c.read_ram(5), c.changed), (0xFF, false));
+    c.write(0, 0xA);
+    for part in 0..4 {
+        c.write(0x4000, part.truncate<Byte>());
+        c.write_ram(5, part.truncate<Byte>() + 1);
+    }
+    c.write(0x4000, 2);
+    expect_eq((c.read_ram(5), c.changed, c.keeps), (3, true, true));
+    mut small = try cartridge(kind: 6, banks: 2);
+    small.write(0, 0xA);
+    small.write_ram(0x201, 0x37);
+    expect_eq((small.read_ram(1), small.save(now: 0).len()), (0xF7, 512));
+}
+
+test "a saved game continues" {
+    mut c = try cartridge(kind: 0x10, banks: 2, ram: 2);
+    c.write(0, 0xA);
+    c.write_ram(9, 42);
+    for (r, value) in [58, 59, 23, 0xFF, 0].enumerate() {
+        c.write(0x4000, Byte(8 + r));
+        c.write_ram(0, Byte(value));
+    }
+    if &c.clock is some(mut clock) { clock.cycles = SECOND - 1; }
+    c.cycle();
+    val saved = c.save(now: 1000);
+    mut again = try cartridge(kind: 0x10, banks: 2, ram: 2);
+    try again.load(saved, now: 1000 + DAY + 1);
+    again.write(0, 0xA);
+    expect_eq(again.read_ram(9), 42);
+    // The program sees the clock when it asks for a copy.
+    again.write(0x6000, 0);
+    again.write(0x6000, 1);
+    val time = List.from_fn(5, fn(r) => {
+        again.write(0x4000, Byte(8 + r));
+        again.read_ram(0)
+    });
+    expect_eq(time, [0, 0, 0, 1, 1]);
+    // Without the clock, as some programs keep it.
+    try again.load(saved.slice(0..RAM_BANK), now: 0);
+    expect_err(again.load(b"abc", now: 0), .OtherSave(size: 3, wanted: 0x2030));
+}
+
+test "the days of the clock go over their end" {
+    mut c = Clock.new();
+    c.write(3, 0xFF);
+    c.write(4, 1);
+    c.pass(DAY);
+    expect_eq((c.now[3], c.now[4]), (0, OVER));
+    c.write(4, STOPS);
+    c.pass(DAY);
+    expect_eq(c.now[3], 0);
+}
+
 test "files that are no cartridge are refused" {
     expect_err(Cartridge.new(b"text"), .TooSmall(size: 4));
-    mut bytes: List<Byte> = List.filled(0, 0x8000);
-    bytes[0x147] = 0xFC;
-    expect_err(Cartridge.new(Bytes.from(bytes)), .Unknown(kind: 0xFC));
+    expect_err(cartridge(kind: 0xFC, banks: 2), .Unknown(kind: 0xFC));
 }

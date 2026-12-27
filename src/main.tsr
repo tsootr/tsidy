@@ -2,7 +2,7 @@ import std/cli;
 import std/fs;
 import std/fs.{Path};
 
-import github.com/tsootr/sdl.{Screen, Sdl};
+import github.com/tsootr/sdl.{Screen, Sdl, Speaker};
 
 import ~/machine.{Machine, SECOND};
 import ~/verdict;
@@ -56,15 +56,17 @@ pub struct PictureArgs {
 }
 
 fn main() -> () fails Error {
-    using Screen = Sdl { try run(cli.parse_or_exit<Command>()); }
+    using Screen = Sdl, Speaker = Sdl { try run(cli.parse_or_exit<Command>()); }
 }
 
 /// Runs one command. Tests call it with the capabilities they choose.
-pub fn run(cmd: Command) -> () fails Error with Clock, Fs, Screen, Stdio {
+pub fn run(cmd: Command) -> () fails Error with Clock, Fs, Screen, Speaker, Stdio {
     match cmd {
         .Play(args) => {
             mut m = try Machine.new(try fs.read(args.file));
-            try play(&m, "{args.file}", args.scale);
+            val saved = args.file.with_extension("sav");
+            try load(&m, saved);
+            try play(&m, saved, title: args.file.stem(), scale: args.scale);
         }
         .Run(args) => {
             mut m = try Machine.new(try fs.read(args.file));

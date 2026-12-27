@@ -1,0 +1,86 @@
+/// A sound with the registers from FF10 on written in this order.
+fn sound(writes: List<(Int, Byte)>) -> Sound {
+    mut s = Sound.new();
+    s.write(0x16, 0);
+    s.write(0x16, 0x80);
+    s.is_heard = true;
+    for (r, value) in writes { s.write(r, value); }
+    s
+}
+
+/// The left samples of the next `n`.
+fn left(mut s: Sound, n: Int) -> List<Int> {
+    for _ in 0..n * SAMPLE / 2 { s.cycle(); }
+    val all = s.take();
+    List.from_fn(all.len() / 2, fn(i) => all[i * 2])
+}
+
+/// How often the samples go from silence to sound.
+fn waves(samples: List<Int>) -> Int {
+    mut n = 0;
+    for i in 1..samples.len() { if samples[i - 1] == 0 && samples[i] > 0 { n += 1; } }
+    n
+}
+
+/// The full volume of one channel on one side.
+val FULL = 15 * 8 * SAMPLE;
+
+test "the second channel gives the note A" {
+    // Half of each wave is high, and 131072 / (2048 - 1750) is almost 440.
+    mut s = sound([
+        (0x14, 0x70),
+        (0x15, 0x20),
+        (0x06, 0x80),
+        (0x07, 0xF0),
+        (0x08, 0xD6),
+        (0x09, 0x86),
+    ]);
+    val heard = left(&s, RATE / 20);
+    expect(waves(heard) in 21..=22);
+    expect_eq(heard.max(), some(FULL));
+    expect_eq(heard.min(), some(0));
+}
+
+test "the third channel plays the wave of the program" {
+    mut writes = List.from_fn(16, fn(i) => (0x20 + i, if i < 8 { b'\xFF' } else { b'\0' }));
+    writes.extend([
+        (0x14, 0x70),
+        (0x15, 0x40),
+        (0x0A, 0x80),
+        (0x0C, 0x20),
+        (0x0D, 0x00),
+        (0x0E, 0x87),
+    ]);
+    mut s = sound(writes);
+    // 65536 / (2048 - 1792) waves in a second.
+    val heard = left(&s, RATE / 32);
+    expect(waves(heard) in 7..=8);
+    expect_eq(heard.max(), some(FULL));
+    // At half the volume.
+    s.write(0x0C, 0x40);
+    expect_eq(left(&s, 512).max(), some(FULL * 7 / 15));
+}
+
+test "a channel gets quieter, and ends" {
+    mut s = sound([
+        (0x14, 0x70),
+        (0x15, 0x80),
+        (0x10, 0x3E),
+        (0x11, 0x21),
+        (0x12, 0x00),
+        (0x13, 0xC0),
+    ]);
+    expect_eq(s.read(0x16), 0xF8);
+    expect(left(&s, 100).max() == some(FULL * 2 / 15));
+    for _ in 0..8 { s.beat(); }
+    expect(left(&s, 100).max() == some(0));
+    expect_eq(s.read(0x16), 0xF0);
+}
+
+test "the sweep makes a note higher until it is too high" {
+    // Every step adds a half: 1000, 1500, and 2250 is more than 2047.
+    mut s = sound([(0x00, 0x11), (0x01, 0x80), (0x02, 0xF0), (0x03, 0xE8), (0x04, 0x83)]);
+    expect_eq((s.first.frequency, s.first.length.on), (1000, true));
+    for _ in 0..3 { s.beat(); }
+    expect_eq((s.first.frequency, s.first.length.on), (1500, false));
+}

@@ -1,0 +1,215 @@
+//! The four channels that make the sound.
+//!
+//! Every register can change while a sound plays. So `Sound` counts the cycles
+//! that pass, and the channels catch up with them when a register is read or
+//! written, or when the next sample is due. A sample is the average over its
+//! time, which keeps high notes clean.
+
+/// How many samples a second has, each for the left and the right side.
+pub val RATE = 65_536;
+
+/// How many half cycles of the machine a sample takes. The third channel
+/// counts in half cycles.
+val SAMPLE = 32;
+
+/// The loudest that one side can be: four channels, each up to 15, times 8,
+/// for the length of a sample.
+pub val LOUDEST = 4 * 15 * 8 * SAMPLE;
+
+/// Bits that are always 1 when the registers FF10 to FF2F are read.
+val UNUSED: [Byte; 32] = [
+    0x80, 0x3F, 0x00, 0xFF, 0xBF, 0xFF, 0x3F, 0x00, 0xFF, 0xBF, 0x7F, 0xFF, 0x9F, 0xFF, 0xBF, 0xFF,
+    0xFF, 0x00, 0x00, 0xBF, 0x00, 0x00, 0x70, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+];
+
+@derive(Copy, Eq, Debug)
+pub struct Sound {
+    /// Whether the samples are kept. A machine that nobody hears needs none.
+    pub is_heard: Bool,
+    /// The samples since `take`: left and right, from 0 to `LOUDEST`.
+    samples: List<Int>,
+    /// The registers from FF10 as they were written.
+    registers: [Byte; 32],
+    first: Square,
+    second: Square,
+    third: Wave,
+    fourth: Noise,
+    sweep: Sweep,
+    on: Bool,
+    /// The number of the next step, 0 to 7, which `beat` runs.
+    step: Int,
+    /// The half cycles that the channels haven't seen.
+    behind: Int,
+    /// The part of the next sample so far, and its half cycles.
+    left: Int,
+    right: Int,
+    time: Int,
+}
+
+impl Sound {
+    /// The sound as the start program of the Game Boy leaves it.
+    pub fn new() -> Sound {
+        mut s = Sound {
+            is_heard: false,
+            samples: [],
+            registers: [0; 32],
+            first: Square.new(),
+            second: Square.new(),
+            third: Wave.new(),
+            fourth: Noise.new(),
+            sweep: Sweep.new(),
+            on: true,
+            step: 0,
+            behind: 0,
+            left: 0,
+            right: 0,
+            time: 0,
+        };
+        for (r, value) in [
+            (0x00, 0x80),
+            (0x01, 0xBF),
+            (0x02, 0xF3),
+            (0x04, 0xBF),
+            (0x14, 0x77),
+            (0x15, 0xF3),
+        ] { s.write(r, value); }
+        s
+    }
+
+    /// One cycle of the machine.
+    pub fn cycle(mut self) -> () {
+        self.behind += 2;
+        if self.behind >= SAMPLE { self.catch_up(); }
+    }
+
+    /// The samples since the last call, left and right in turn.
+    pub fn take(mut self) -> List<Int> {
+        val out = self.samples.copy();
+        self.samples = [];
+        out
+    }
+
+    /// Lets the channels run until now.
+    fn catch_up(mut self) -> () {
+        while self.behind > 0 {
+            val n = self.behind.min(SAMPLE - self.time);
+            self.behind -= n;
+            self.run(n);
+            self.time += n;
+            if self.time == SAMPLE {
+                if self.is_heard {
+                    self.samples.push(self.left);
+                    self.samples.push(self.right);
+                }
+                self.left = 0;
+                self.right = 0;
+                self.time = 0;
+            }
+        }
+    }
+
+    /// Lets the channels run for `n` half cycles, and adds what they give to
+    /// the sample.
+    fn run(mut self, n: Int) -> () {
+        val given = [self.first.run(n), self.second.run(n), self.third.run(n), self.fourth.run(n)];
+        val sides = Int(self.registers[0x15]);
+        mut left = 0;
+        mut right = 0;
+        for i in 0..4 {
+            if sides >> i & 0x10 != 0 { left += given[i]; }
+            if sides >> i & 1 != 0 { right += given[i]; }
+        }
+        val volume = Int(self.registers[0x14]);
+        self.left += left * ((volume >> 4 & 7) + 1);
+        self.right += right * ((volume & 7) + 1);
+    }
+
+    /// Called 512 times in a second, by the clock of the timer.
+    pub fn beat(mut self) -> () {
+        if !self.on { return; }
+        self.catch_up();
+        val step = self.step;
+        self.step = (step + 1) & 7;
+        if step & 1 == 0 {
+            self.first.length.count();
+            self.second.length.count();
+            self.third.length.count();
+            self.fourth.length.count();
+        }
+        if step & 3 == 2 { self.sweep.count(&self.first); }
+        if step == 7 {
+            self.first.volume.count();
+            self.second.volume.count();
+            self.fourth.volume.count();
+        }
+    }
+
+    /// The registers FF10 to FF3F, by their distance from FF10.
+    pub fn read(mut self, r: Int) -> Byte {
+        self.catch_up();
+        if r >= 0x20 { return self.third.read(r - 0x20); }
+        if r != 0x16 { return self.registers[r] | UNUSED[r]; }
+        mut out = UNUSED[r];
+        if self.on { out |= 0x80; }
+        for (i, on) in [
+            self.first.length.on,
+            self.second.length.on,
+            self.third.length.on,
+            self.fourth.length.on,
+        ].enumerate() { if on { out |= 1 << i; } }
+        out
+    }
+
+    pub fn write(mut self, r: Int, value: Byte) -> () {
+        self.catch_up();
+        if r >= 0x20 {
+            self.third.write(r - 0x20, value);
+            return;
+        }
+        if r == 0x16 {
+            self.switch(value & 0x80 != 0);
+            return;
+        }
+        // Without power, only the lengths can be set.
+        if !self.on {
+            match r {
+                0x01 => self.first.length.left = 64 - Int(value & 63),
+                0x06 => self.second.length.left = 64 - Int(value & 63),
+                0x0B => self.third.length.left = 256 - Int(value),
+                0x10 => self.fourth.length.left = 64 - Int(value & 63),
+                _ => {}
+            }
+            return;
+        }
+        self.registers[r] = value;
+        val late = self.is_late();
+        match r {
+            0x00 => self.sweep.set(value, &self.first),
+            0x01..=0x04 => {
+                val starts = self.first.write(r - 1, value, late);
+                if starts { self.sweep.start(&self.first); }
+            }
+            0x06..=0x09 => _ = self.second.write(r - 6, value, late),
+            0x0A..=0x0E => self.third.set(r - 0x0A, value, late),
+            0x10..=0x13 => self.fourth.write(r - 0x10, value, late),
+            _ => {}
+        }
+    }
+
+    /// Whether the next step doesn't count the lengths.
+    fn is_late(self) -> Bool => self.step & 1 == 1;
+
+    /// Turns the power on or off. The lengths and the wave stay.
+    fn switch(mut self, on: Bool) -> () {
+        if on && !self.on { self.step = 0; }
+        if !on {
+            self.registers = [0; 32];
+            self.first.off();
+            self.second.off();
+            self.third.off();
+            self.fourth.off();
+            self.sweep = Sweep.new();
+        }
+        self.on = on;
+    }
+}

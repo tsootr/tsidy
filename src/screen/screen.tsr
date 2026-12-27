@@ -251,12 +251,12 @@ impl Screen {
         self.objects[at] = value;
     }
 
-    /// The first map as text. Test programs often use the code of a letter
-    /// as the number of its tile.
+    /// What the first map shows as text. Test programs often use the code of a
+    /// letter as the number of its tile.
     pub fn text(self) -> Str {
         mut out = StrBuilder.new();
         for row in 0..HEIGHT / 8 {
-            val from = 0x1800 + row * 32;
+            val from = 0x1800 + (Int(self.scroll_y) / 8 + row) % 32 * 32;
             for at in from..from + WIDTH / 8 {
                 val c = self.video[at];
                 out.write_char(if c in 0x20..0x7F { Char.from_int(Int(c)) ?? ' ' } else { ' ' });

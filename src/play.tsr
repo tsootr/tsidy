@@ -1,29 +1,114 @@
+import std/fs;
+import std/fs.{FsError, Path};
+
 import github.com/tsootr/sdl;
-import github.com/tsootr/sdl.{Screen, WindowOptions};
+import github.com/tsootr/sdl.{Screen, Sound, Speaker, WindowOptions};
 
 import ~/machine.{Key, Machine};
 import ~/screen.{HEIGHT, WIDTH};
+import ~/sound.{LOUDEST, RATE};
 
 /// How long the Game Boy shows a picture: 70224 steps of a clock with
 /// 4194304 steps in a second.
 val PICTURE_TIME = 16_742_706ns;
 
-/// Runs the machine in a window until the user closes it.
-fn play(mut m: Machine, title: Str, scale: Int) -> () fails Error with Clock, Screen {
+/// After a longer pause, such as a computer that slept, nothing is made up for.
+val PAUSE = 100ms;
+
+/// A changed game is saved after so many pictures.
+val SAVE_EACH = 60;
+
+/// Runs the machine in a window until the user closes it. The memory of the
+/// cartridge is kept in the file `saved`.
+fn play(mut m: Machine, saved: Path, title: Str, scale: Int) -> ()
+    fails Error
+    with  Clock, Fs, Screen, Speaker, Stdio
+{
     mut window = try Screen.open(WindowOptions { title, width: WIDTH, height: HEIGHT, scale });
+    mut speaker = Voice.start();
+    m.parts.sound.is_heard = speaker.sound.is_some();
     mut next = Instant.now();
+    mut pictures = 0;
     loop {
         for e in window.events() {
             match e {
-                .Quit | .Key(.Escape, down: true) => return,
+                .Quit | .Key(.Escape, down: true) => {
+                    try save(&m, saved);
+                    return;
+                }
                 .Key(key, down) => if button(key) is some(b) { m.parts.set_key(b, down); }
             }
         }
         try window.show(colours(m.after_pictures(1)));
-        next = next + PICTURE_TIME;
+        next = next + PICTURE_TIME + try speaker.play(m.parts.sound.take());
+        pictures += 1;
+        if pictures % SAVE_EACH == 0 && m.parts.cartridge.changed { try save(&m, saved); }
         val now = Instant.now();
-        // After a pause, such as a computer that slept, nothing is made up for.
-        if now > next { next = now; } else { sleep(next - now); }
+        if now - next > PAUSE { next = now; } else if next > now { sleep(next - now); }
+    }
+}
+
+/// Continues with the game in the file `saved`, if there is one.
+fn load(mut m: Machine, saved: Path) -> () fails Error with Clock, Fs {
+    if !m.parts.cartridge.keeps { return; }
+    val data = fs.read(saved) catch {
+        FsError.NotFound(..) => return,
+        e => fail e,
+    };
+    try m.parts.cartridge.load(data, seconds());
+}
+
+fn save(mut m: Machine, saved: Path) -> () fails Error with Clock, Fs {
+    if !m.parts.cartridge.keeps { return; }
+    try fs.write_atomic(saved, m.parts.cartridge.save(seconds()));
+    m.parts.cartridge.changed = false;
+}
+
+/// The seconds since 1970.
+fn seconds() -> Int with Clock => (Time.now() - Time.from_unix(0)).as_secs();
+
+/// How many samples should wait for the speaker: about 30 to 90 thousandths
+/// of a second. With fewer, the sound breaks off; with more, it comes late.
+val FEW = RATE * 3 / 100;
+val MANY = RATE * 9 / 100;
+
+/// How much of the last level stays after a sample. The Game Boy lets only
+/// changes through to the speaker, not a level that stays the same.
+val STAYS = 0.99732;
+
+/// The way from the samples of the machine to the speaker.
+struct Voice {
+    sound: Option<Sound>,
+    /// The level that the left and the right side stay at.
+    levels: [Float; 2],
+}
+
+impl Voice {
+    /// A computer without sound can play, too.
+    fn start() -> Voice with Speaker, Stdio {
+        val sound = Speaker.start(RATE) catch e {
+            eprintln("no sound: {e}");
+            return Voice { sound: none, levels: [0.0, 0.0] };
+        };
+        Voice { sound, levels: [0.0, 0.0] }
+    }
+
+    /// Plays the samples, and gives how much longer the next picture should
+    /// take. The clock of the speaker isn't quite that of the computer, so
+    /// this keeps the number of waiting samples about the same.
+    fn play(mut self, samples: List<Int>) -> Duration fails Error {
+        mut out = BytesBuilder.new();
+        guard &self.sound is some(mut sound) else { return 0s; }
+        val waiting = sound.waiting();
+        if waiting == 0 { out.write(BytesBuilder.zeros(FEW * 2 * 4).finish()); }
+        for (n, sample) in samples.enumerate() {
+            val x = Float(sample) / Float(LOUDEST);
+            val heard = x - self.levels[n % 2];
+            self.levels[n % 2] = x - heard * STAYS;
+            out.put_i16_le(Int16((heard * 32767.0).clamp(-32767.0, 32767.0)));
+        }
+        try sound.play(out.finish());
+        if waiting < FEW { -200us } else if waiting > MANY { 200us } else { 0s }
     }
 }
 

@@ -40,6 +40,12 @@ impl Timer {
         self.loaded
     }
 
+    /// Whether the clock just moved the sound: when its bit 12 went from 1 to 0.
+    pub fn is_beat(self) -> Bool => self.clock & 0x1FFF == 0;
+
+    /// Whether setting the clock to 0 moves the sound.
+    pub fn beats_at_reset(self) -> Bool => self.clock & 0x1000 != 0;
+
     /// The registers FF04 to FF07: DIV, TIMA, TMA and TAC.
     pub fn read(self, r: Int) -> Byte => match r {
         0 => Byte(self.clock >> 8),

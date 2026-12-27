@@ -5,47 +5,194 @@ pub enum CartridgeError {
     TooSmall(size: Int),
     @{ msg: "cartridges of the kind {kind:02X} aren't supported yet" }
     Unknown(kind: Byte),
+    @{ msg: "a saved game for this cartridge has {wanted} bytes, and this one has {size}" }
+    OtherSave(size: Int, wanted: Int),
 }
 
-/// The size of the part of a cartridge that is switched at once.
+/// The size of the parts of a program that are switched at once.
 val BANK = 0x4000;
 
-/// A cartridge: the program, and memory of its own. The first part of the
-/// program is always at 0000, and one of the others at 4000.
+/// The size of the parts of the memory that are switched at once.
+val RAM_BANK = 0x2000;
+
+/// The chip that switches the parts, after its name.
+@derive(Plain, Eq, Debug)
+enum Chip { None, Mbc1, Mbc2, Mbc3, Mbc5 }
+
+/// A cartridge: the program, and memory of its own.
 @derive(Copy, Eq, Debug)
 pub struct Cartridge {
     rom: Bytes,
     ram: List<Byte>,
-    /// Whether the program can switch its parts.
-    switches: Bool,
-    /// The number of the part at 4000.
-    bank: Int,
+    chip: Chip,
+    /// Whether it has a battery, which keeps the memory.
+    pub keeps: Bool,
+    /// Whether the memory was changed. Who saves the game sets it back.
+    pub changed: Bool,
+    clock: Option<Clock>,
+    /// Several games in one cartridge: MBC1 is connected in another way.
+    several: Bool,
+    /// The registers of the chip: whether the memory can be used, the numbers
+    /// of the parts, and how `high` is used.
+    on: Bool,
+    low: Int,
+    high: Int,
+    mode: Int,
+    /// Where in `rom` the parts at 0000 and at 4000 begin.
+    first: Int,
+    second: Int,
+    /// Where in `ram` the part at A000 begins.
+    ram_first: Int,
 }
 
 impl Cartridge {
     pub fn new(own rom: Bytes) -> Cartridge fails CartridgeError {
         guard rom.len() >= 2 * BANK else { fail .TooSmall(size: rom.len()); }
         val kind = rom[0x147];
-        // Without a switch, or "MBC1".
-        guard kind <= 3 else { fail .Unknown(kind); }
-        Cartridge { rom, ram: List.filled(0, 0x2000), switches: kind != 0, bank: 1 }
+        val chip: Chip = match kind {
+            0x00 | 0x08 | 0x09 => .None,
+            0x01..=0x03 => .Mbc1,
+            0x05 | 0x06 => .Mbc2,
+            0x0F..=0x13 => .Mbc3,
+            0x19..=0x1E => .Mbc5,
+            _ => fail .Unknown(kind),
+        };
+        val size = match (chip, rom[0x149]) {
+            (.Mbc2, _) => 512,
+            (_, 1) => 0x800,
+            (_, 2) => RAM_BANK,
+            (_, 3) => 4 * RAM_BANK,
+            (_, 4) => 16 * RAM_BANK,
+            (_, 5) => 8 * RAM_BANK,
+            _ => 0,
+        };
+        mut c = Cartridge {
+            several: chip == .Mbc1 && has_logo(rom, 0x10 * BANK),
+            // Only whole parts.
+            rom: rom.slice(0..rom.len() / BANK * BANK),
+            ram: List.filled(0, size),
+            chip,
+            keeps: kind in [0x03, 0x06, 0x09, 0x0F, 0x10, 0x13, 0x1B, 0x1E],
+            changed: false,
+            clock: if kind in [0x0F, 0x10] { some(Clock.new()) } else { none },
+            on: chip == .None,
+            low: 1,
+            high: 0,
+            mode: 0,
+            first: 0,
+            second: 0,
+            ram_first: 0,
+        };
+        c.connect();
+        c
     }
 
     /// The program, 0000 to 7FFF.
-    pub fn read(self, at: Int) -> Byte {
-        if at < BANK { return self.rom[at]; }
-        self.rom[(self.bank * BANK + at - BANK) % self.rom.len()]
+    pub fn read(self, at: Int) -> Byte => self.rom[
+        if at < BANK { self.first + at } else { self.second + at - BANK },
+    ];
+
+    /// Writing where the program is reaches the chip.
+    pub fn write(mut self, at: Int, value: Byte) -> () {
+        val v = Int(value);
+        match (self.chip, at >> 12) {
+            (.None, _) => return,
+            // One register, chosen by a bit of the address.
+            (.Mbc2, 0..=3) if at & 0x100 != 0 => self.low = (v & 0xF).max(1),
+            (.Mbc2, 0..=3) => self.on = v & 0xF == 0xA,
+            (.Mbc2, _) => return,
+            (.Mbc5, 0 | 1) => self.on = v == 0xA,
+            (_, 0 | 1) => self.on = v & 0xF == 0xA,
+            (.Mbc1, 2 | 3) => self.low = (v & 0x1F).max(1),
+            (.Mbc3, 2 | 3) => self.low = (v & 0x7F).max(1),
+            (.Mbc5, 2) => self.low = self.low & 0x100 | v,
+            (.Mbc5, 3) => self.low = self.low & 0xFF | (v & 1) << 8,
+            (.Mbc1, 4 | 5) => self.high = v & 3,
+            (_, 4 | 5) => self.high = v & 0xF,
+            (.Mbc3, _) => {
+                if self.mode == 0 && v == 1 && &self.clock is some(mut c) { c.latch(); }
+                self.mode = v;
+            }
+            _ => self.mode = v & 1,
+        }
+        self.connect();
     }
 
-    /// Writing where the program is switches its parts.
-    pub fn write(mut self, at: Int, value: Byte) -> () {
-        if self.switches && at in 0x2000..0x4000 { self.bank = Int(value & 0x1F).max(1); }
+    /// Works out which parts can be seen now.
+    fn connect(mut self) -> () {
+        val (first, second, ram) = match self.chip {
+            .None => (0, 1, 0),
+            .Mbc1 => {
+                val shift = if self.several { 4 } else { 5 };
+                val low = if self.several { self.low & 0xF } else { self.low };
+                val far = if self.mode == 1 { self.high } else { 0 };
+                (far << shift, self.high << shift | low, far)
+            }
+            .Mbc2 => (0, self.low, 0),
+            .Mbc3 | .Mbc5 => (0, self.low, self.high),
+        };
+        self.first = first * BANK % self.rom.len();
+        self.second = second * BANK % self.rom.len();
+        self.ram_first = if self.ram.is_empty() { 0 } else { ram * RAM_BANK % self.ram.len() };
     }
 
     /// The memory of the cartridge, by its distance from A000.
-    pub fn read_ram(self, at: Int) -> Byte => self.ram[at];
+    pub fn read_ram(self, at: Int) -> Byte {
+        if !self.on { return 0xFF; }
+        if self.chip == .Mbc3 && self.high >= 8 {
+            return if self.clock is some(c) { c.read(self.high - 8) } else { 0xFF };
+        }
+        if self.ram.is_empty() { return 0xFF; }
+        // A small memory shows up several times.
+        val value = self.ram[(self.ram_first + at) % self.ram.len()];
+        // The memory of MBC2 has only four bits at each place.
+        if self.chip == .Mbc2 { value | 0xF0 } else { value }
+    }
 
     pub fn write_ram(mut self, at: Int, value: Byte) -> () {
-        self.ram[at] = value;
+        if !self.on { return; }
+        self.changed = true;
+        if self.chip == .Mbc3 && self.high >= 8 {
+            if &self.clock is some(mut c) { c.write(self.high - 8, value); }
+        } else if !self.ram.is_empty() {
+            val place = (self.ram_first + at) % self.ram.len();
+            self.ram[place] = if self.chip == .Mbc2 { value & 0xF } else { value };
+        }
     }
+
+    /// One cycle of the machine.
+    pub fn cycle(mut self) -> () {
+        if &self.clock is some(mut c) { c.cycle(); }
+    }
+
+    /// What the battery keeps. `now` is the time in seconds since 1970, for a
+    /// cartridge with a clock. Other emulators use the same format.
+    pub fn save(self, now: Int) -> Bytes {
+        mut out = BytesBuilder.new();
+        out.write(Bytes.from(self.ram.copy()));
+        if self.clock is some(c) { c.save(&out, now); }
+        out.finish()
+    }
+
+    /// Continues with what `save` gave. The clock went on in the meantime.
+    pub fn load(mut self, saved: Bytes, now: Int) -> () fails CartridgeError {
+        val size = self.ram.len();
+        val wanted = size + if self.clock is some(_) { CLOCK_SIZE } else { 0 };
+        // Some programs keep the memory without the clock.
+        guard saved.len() == wanted || saved.len() == size else {
+            fail .OtherSave(size: saved.len(), wanted);
+        }
+        self.ram = saved.slice(0..size).to_list();
+        if saved.len() > size && &self.clock is some(mut c) {
+            c.load(saved.slice(size..wanted), now);
+        }
+    }
+}
+
+/// Whether a program begins at `start`: each has the logo of Nintendo, which
+/// the Game Boy checks. Its first and last bytes are enough here.
+fn has_logo(rom: Bytes, start: Int) -> Bool {
+    rom.len() >= start + BANK
+        && rom.slice(start + 0x104..start + 0x108) == b"\xCE\xED\x66\x66"
+        && rom.slice(start + 0x130..start + 0x134) == b"\xBB\xB9\x33\x3E"
 }

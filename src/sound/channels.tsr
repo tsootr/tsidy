@@ -1,0 +1,380 @@
+/// How long a channel sounds, and whether it does.
+@derive(Copy, Eq, Debug)
+struct Length {
+    on: Bool,
+    /// The steps that are left, and the most there can be.
+    left: Int,
+    most: Int,
+    /// Whether the channel ends when none is left.
+    ends: Bool,
+}
+
+impl Length {
+    fn new(most: Int) -> Length => Length { on: false, left: 0, most, ends: false };
+
+    fn count(mut self) -> () {
+        if !self.ends || self.left == 0 { return; }
+        self.left -= 1;
+        if self.left == 0 { self.on = false; }
+    }
+
+    /// The last register of a channel: bit 7 starts it, and bit 6 says that it
+    /// ends. When the next step doesn't count lengths (`late`), setting bit 6
+    /// counts one at once. `audible` is false when the volume is off.
+    fn control(mut self, value: Byte, late: Bool, audible: Bool) -> () {
+        val before = self.ends;
+        self.ends = false;
+        if late && !before && value & 0x40 != 0 {
+            self.ends = true;
+            self.count();
+        }
+        self.ends = value & 0x40 != 0;
+        if value & 0x80 == 0 { return; }
+        if self.left == 0 { self.left = if late && self.ends { self.most - 1 } else { self.most }; }
+        self.on = audible;
+    }
+}
+
+/// The volume of a channel, which can grow or shrink with time.
+@derive(Copy, Eq, Debug)
+struct Volume { register: Byte, now: Int, wait: Int }
+
+impl Volume {
+    fn new() -> Volume => Volume { register: 0, now: 0, wait: 0 };
+
+    /// Whether the channel can be heard at all.
+    fn is_on(self) -> Bool => self.register & 0xF8 != 0;
+
+    fn start(mut self) -> () {
+        self.now = Int(self.register >> 4);
+        self.wait = or_eight(self.register & 7);
+    }
+
+    fn count(mut self) -> () {
+        if self.register & 7 == 0 { return; }
+        self.wait -= 1;
+        if self.wait > 0 { return; }
+        self.wait = or_eight(self.register & 7);
+        if self.register & 8 != 0 {
+            self.now = (self.now + 1).min(15);
+        } else {
+            self.now = (self.now - 1).max(0);
+        }
+    }
+}
+
+/// For the counters of three bits, 0 is the longest time.
+fn or_eight(n: Byte) -> Int => if n == 0 { 8 } else { Int(n) };
+
+/// The eight parts of a wave for each of the four forms, the first one in the
+/// lowest bit.
+val FORMS: [Int; 4] = [0b1000_0000, 0b1000_0001, 0b1110_0001, 0b0111_1110];
+
+/// The first and the second channel: a wave that is only high or low.
+@derive(Copy, Eq, Debug)
+struct Square {
+    length: Length,
+    volume: Volume,
+    form: Int,
+    frequency: Int,
+    /// The part of the wave, and the half cycles until the next one.
+    place: Int,
+    wait: Int,
+}
+
+impl Square {
+    fn new() -> Square => Square {
+        length: Length.new(64),
+        volume: Volume.new(),
+        form: 0,
+        frequency: 0,
+        place: 0,
+        wait: 1,
+    };
+
+    fn off(mut self) -> () {
+        val left = self.length.left;
+        self = Square.new();
+        self.length.left = left;
+    }
+
+    /// Runs for `n` half cycles, and adds up what can be heard in each.
+    fn run(mut self, n: Int) -> Int {
+        if !self.length.on { return 0; }
+        mut rest = n;
+        mut all = 0;
+        while rest > 0 {
+            val part = rest.min(self.wait);
+            all += (FORMS[self.form] >> self.place & 1) * self.volume.now * part;
+            rest -= part;
+            self.wait -= part;
+            if self.wait == 0 {
+                self.place = (self.place + 1) & 7;
+                self.wait = (2048 - self.frequency) * 2;
+            }
+        }
+        all
+    }
+
+    /// Writes one of its four registers. Gives whether that starts the channel.
+    fn write(mut self, r: Int, value: Byte, late: Bool) -> Bool {
+        match r {
+            0 => {
+                self.form = Int(value >> 6);
+                self.length.left = 64 - Int(value & 63);
+            }
+            1 => {
+                self.volume.register = value;
+                if !self.volume.is_on() { self.length.on = false; }
+            }
+            2 => self.frequency = self.frequency & 0x700 | Int(value),
+            _ => {
+                self.frequency = self.frequency & 0xFF | Int(value & 7) << 8;
+                self.length.control(value, late, self.volume.is_on());
+                if value & 0x80 != 0 {
+                    self.volume.start();
+                    self.wait = (2048 - self.frequency) * 2;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Moves the frequency of the first channel up or down with time.
+@derive(Copy, Eq, Debug)
+struct Sweep {
+    register: Byte,
+    on: Bool,
+    frequency: Int,
+    wait: Int,
+    /// It went down since the channel started. Going up then ends the channel.
+    went_down: Bool,
+}
+
+impl Sweep {
+    fn new() -> Sweep => Sweep { register: 0, on: false, frequency: 0, wait: 8, went_down: false };
+
+    fn set(mut self, value: Byte, mut first: Square) -> () {
+        self.register = value;
+        if self.went_down && value & 8 == 0 { first.length.on = false; }
+    }
+
+    fn time(self) -> Byte => self.register >> 4 & 7;
+
+    fn shift(self) -> Int => Int(self.register & 7);
+
+    fn start(mut self, mut first: Square) -> () {
+        self.frequency = first.frequency;
+        self.wait = or_eight(self.time());
+        self.on = self.time() != 0 || self.shift() != 0;
+        self.went_down = false;
+        if self.shift() != 0 { _ = self.next(&first); }
+    }
+
+    /// The next frequency. One that is too high ends the channel.
+    fn next(mut self, mut first: Square) -> Int {
+        val step = self.frequency >> self.shift();
+        if self.register & 8 != 0 {
+            self.went_down = true;
+            return self.frequency - step;
+        }
+        val next = self.frequency + step;
+        if next > 2047 { first.length.on = false; }
+        next
+    }
+
+    fn count(mut self, mut first: Square) -> () {
+        self.wait -= 1;
+        if self.wait > 0 { return; }
+        self.wait = or_eight(self.time());
+        if !self.on || self.time() == 0 { return; }
+        val next = self.next(&first);
+        if next <= 2047 && self.shift() != 0 {
+            self.frequency = next;
+            first.frequency = next;
+            _ = self.next(&first);
+        }
+    }
+}
+
+/// How far the third channel moves each sample to the right, by its volume.
+val SHIFTS: [Int; 4] = [4, 0, 1, 2];
+
+/// The third channel: 32 samples of four bits, which the program writes.
+@derive(Copy, Eq, Debug)
+struct Wave {
+    memory: [Byte; 16],
+    length: Length,
+    is_on: Bool,
+    volume: Int,
+    frequency: Int,
+    /// The number of the sample, the byte it came from, and the half cycles
+    /// until the next one.
+    place: Int,
+    byte: Byte,
+    wait: Int,
+    /// Whether the channel read its memory in this half cycle.
+    reads: Bool,
+}
+
+impl Wave {
+    fn new() -> Wave => Wave {
+        memory: [0; 16],
+        length: Length.new(256),
+        is_on: false,
+        volume: 0,
+        frequency: 0,
+        place: 0,
+        byte: 0,
+        wait: 1,
+        reads: false,
+    };
+
+    fn off(mut self) -> () {
+        val (memory, left) = (self.memory, self.length.left);
+        self = Wave.new();
+        self.memory = memory;
+        self.length.left = left;
+    }
+
+    fn run(mut self, n: Int) -> Int {
+        if !self.length.on { return 0; }
+        mut rest = n;
+        mut all = 0;
+        while rest > 0 {
+            val part = rest.min(self.wait);
+            val sample = if self.place & 1 == 0 { self.byte >> 4 } else { self.byte & 0xF };
+            all += Int(sample >> SHIFTS[self.volume]) * part;
+            rest -= part;
+            self.wait -= part;
+            self.reads = self.wait == 0;
+            if self.reads {
+                self.place = (self.place + 1) & 31;
+                self.byte = self.memory[self.place / 2];
+                self.wait = 2048 - self.frequency;
+            }
+        }
+        all
+    }
+
+    /// While the channel sounds, a program reaches only the byte that the
+    /// channel reads in the same moment.
+    fn read(self, at: Int) -> Byte {
+        if !self.length.on { return self.memory[at]; }
+        if self.reads { self.memory[self.place / 2] } else { 0xFF }
+    }
+
+    fn write(mut self, at: Int, value: Byte) -> () {
+        if !self.length.on {
+            self.memory[at] = value;
+        } else if self.reads {
+            self.memory[self.place / 2] = value;
+        }
+    }
+
+    /// Writes one of its five registers.
+    fn set(mut self, r: Int, value: Byte, late: Bool) -> () {
+        match r {
+            0 => {
+                self.is_on = value & 0x80 != 0;
+                if !self.is_on { self.length.on = false; }
+            }
+            1 => self.length.left = 256 - Int(value),
+            2 => self.volume = Int(value >> 5 & 3),
+            3 => self.frequency = self.frequency & 0x700 | Int(value),
+            _ => {
+                self.frequency = self.frequency & 0xFF | Int(value & 7) << 8;
+                if value & 0x80 != 0 {
+                    if self.length.on && self.wait == 1 { self.spoil(); }
+                    self.place = 0;
+                    // The first sample comes a little late.
+                    self.wait = 2048 - self.frequency + 3;
+                }
+                self.length.control(value, late, self.is_on);
+            }
+        }
+    }
+
+    /// The first Game Boy mixes up its memory when the channel starts again
+    /// while it reads.
+    fn spoil(mut self) -> () {
+        val at = (self.place + 1) / 2 & 15;
+        if at < 4 {
+            self.memory[0] = self.memory[at];
+        } else {
+            for i in 0..4 { self.memory[i] = self.memory[(at & ~3) + i]; }
+        }
+    }
+}
+
+/// The fourth channel: noise from a register that shifts its bits.
+@derive(Copy, Eq, Debug)
+struct Noise { length: Length, volume: Volume, register: Byte, bits: Int, wait: Int }
+
+impl Noise {
+    fn new() -> Noise => Noise {
+        length: Length.new(64),
+        volume: Volume.new(),
+        register: 0,
+        bits: 0x7FFF,
+        wait: 1,
+    };
+
+    fn off(mut self) -> () {
+        val left = self.length.left;
+        self = Noise.new();
+        self.length.left = left;
+    }
+
+    /// The half cycles from one shift to the next.
+    fn time(self) -> Int {
+        val n = Int(self.register & 7);
+        (if n == 0 { 4 } else { n * 8 }) << Int(self.register >> 4)
+    }
+
+    fn run(mut self, n: Int) -> Int {
+        if !self.length.on { return 0; }
+        mut rest = n;
+        mut all = 0;
+        while rest > 0 {
+            val part = rest.min(self.wait);
+            all += (~self.bits & 1) * self.volume.now * part;
+            rest -= part;
+            self.wait -= part;
+            if self.wait == 0 {
+                self.shift();
+                self.wait = self.time();
+            }
+        }
+        all
+    }
+
+    fn shift(mut self) -> () {
+        // The two slowest speeds don't move it at all.
+        if self.register >> 4 >= 14 { return; }
+        val new = (self.bits ^ self.bits >> 1) & 1;
+        self.bits = self.bits >> 1 | new << 14;
+        if self.register & 8 != 0 { self.bits = self.bits & ~0x40 | new << 6; }
+    }
+
+    fn write(mut self, r: Int, value: Byte, late: Bool) -> () {
+        match r {
+            0 => self.length.left = 64 - Int(value & 63),
+            1 => {
+                self.volume.register = value;
+                if !self.volume.is_on() { self.length.on = false; }
+            }
+            2 => self.register = value,
+            _ => {
+                self.length.control(value, late, self.volume.is_on());
+                if value & 0x80 != 0 {
+                    self.volume.start();
+                    self.bits = 0x7FFF;
+                    self.wait = self.time();
+                }
+            }
+        }
+    }
+}

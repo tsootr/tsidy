@@ -1,8 +1,9 @@
 import std/cli;
+import std/fs;
 import std/testing.{CaptureStdio, FakeClock, MemFs};
 
-import github.com/tsootr/sdl.{Screen, WindowOptions};
-import github.com/tsootr/sdl/testing.{FakeScreen};
+import github.com/tsootr/sdl.{Screen, Speaker, WindowOptions};
+import github.com/tsootr/sdl/testing.{FakeScreen, FakeSpeaker};
 
 import ~/machine;
 import ~/machine.{Machine};
@@ -20,7 +21,7 @@ fn tsidy(args: List<Str>) -> Str fails Error {
         "tests/notes.txt": "no cartridge",
     ]);
     val io = CaptureStdio.new();
-    using Clock = FakeClock.epoch(), Fs = files, Screen = FakeScreen.new(), Stdio = io {
+    using Clock = FakeClock.epoch(), Fs = files, Screen = FakeScreen.new(), Speaker = FakeSpeaker.new(), Stdio = io {
         try run(try cli.parse_from<Command>(args));
     }
     io.stdout()
@@ -70,13 +71,20 @@ test "a game is played in a window" {
         [],
         [.Key(.Escape, down: true)],
     ]);
-    val clock = FakeClock.epoch();
-    using Clock = clock, Screen = screen {
+    val speaker = FakeSpeaker.new();
+    val files = MemFs.new();
+    using Clock = FakeClock.epoch(), Fs = files, Screen = screen, Speaker = speaker, Stdio = CaptureStdio.new() {
         mut m = try Machine.new(rom);
         val start = Instant.now();
-        try play(&m, "keys", scale: 2);
-        expect_eq(start.elapsed(), PICTURE_TIME * 6);
+        try play(&m, saved: "keys.sav", title: "keys", scale: 2);
+        // Nothing waits for the fake speaker, so the pictures hurry a little.
+        expect_eq(start.elapsed(), (PICTURE_TIME - 200us) * 6);
+        expect(!fs.exists("keys.sav"));
     }
+    // Each time silence first, and then the time of six pictures. The first
+    // one is a little shorter.
+    val heard = speaker.played().len() / 4 - 6 * FEW * 2;
+    expect(heard in 6 * 1080..=6 * 1098);
     val middles = screen.pictures().iter().map(fn(p) => p.slice(40000..40004)).to_list();
     val up = COLOURS[3];
     val down = COLOURS[2];
@@ -85,4 +93,24 @@ test "a game is played in a window" {
         screen.windows(),
         [WindowOptions { title: "keys", width: 160, height: 144, scale: 2 }],
     );
+}
+
+test "a game is saved and continues" {
+    // Opens the memory, adds 1 to its first byte, and waits: LD A, 0A;
+    // LD (0000), A; LD HL, A000; INC (HL); JR -2
+    val code: List<Byte> = [0x3E, 0x0A, 0xEA, 0x00, 0x00, 0x21, 0x00, 0xA0, 0x34, 0x18, 0xFE];
+    val rom = machine.rom_with(code).to_list();
+    mut bytes = rom.copy();
+    bytes[0x147] = 3;
+    bytes[0x149] = 2;
+    val files = MemFs.with_files(["one.gb": Bytes.from(bytes)]);
+    using Clock = FakeClock.epoch(), Fs = files, Stdio = CaptureStdio.new(), Speaker = FakeSpeaker.new() {
+        for n in 1..=2 {
+            using Screen = FakeScreen.new([[]]) {
+                try run(try cli.parse_from<Command>(["play", "one.gb"]));
+            }
+            val saved = try fs.read("one.sav");
+            expect_eq((saved.len(), saved[0]), (0x2000, n.truncate<Byte>()));
+        }
+    }
 }
