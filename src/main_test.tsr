@@ -139,5 +139,8 @@ test "a recording presses the same keys again" {
 }
 
 test "what isn't a recording" for line in ["", "A", "0 A", "-1", "3 a", "3 A  B", "3 Turbo"] {
-    expect_err(Recording.parse("5 Left\n{line}\n"), .Line(line: 2, text: line));
+    expect_eq(
+        Result.of(fn() => Recording.parse("5 Left\n{line}\n")),
+        err(.Line(line: 2, text: line)),
+    );
 }
