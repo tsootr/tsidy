@@ -1,4 +1,3 @@
-import ~/cpu;
 import ~/machine.{CartridgeError, Machine, SECOND};
 
 /// What a test program says about the machine.
