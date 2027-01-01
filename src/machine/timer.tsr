@@ -5,7 +5,7 @@ val WATCHED: [Int; 4] = [9, 3, 5, 7];
 /// of the machine. Its upper half is DIV. TIMA goes up each time a certain bit
 /// of the clock changes from 1 to 0, so writing to DIV or TAC can move it too.
 @derive(Copy, Eq, Debug)
-pub struct Timer {
+export(package) struct Timer {
     clock: UInt16,
     /// TIMA
     count: Byte,
@@ -20,7 +20,7 @@ pub struct Timer {
 }
 
 impl Timer {
-    pub fn new(clock: UInt16) -> Timer => Timer {
+    fn new(clock: UInt16) -> Timer => Timer {
         clock,
         count: 0,
         again: 0,
@@ -30,7 +30,7 @@ impl Timer {
     };
 
     /// One cycle of the machine. Gives whether the timer asks for an interrupt.
-    pub fn cycle(mut self) -> Bool {
+    fn cycle(mut self) -> Bool {
         self.loaded = self.over;
         if self.over {
             self.count = self.again;
@@ -41,20 +41,20 @@ impl Timer {
     }
 
     /// Whether the clock just moved the sound: when its bit 12 went from 1 to 0.
-    pub fn is_beat(self) -> Bool => self.clock & 0x1FFF == 0;
+    fn is_beat(self) -> Bool => self.clock & 0x1FFF == 0;
 
     /// Whether setting the clock to 0 moves the sound.
-    pub fn beats_at_reset(self) -> Bool => self.clock & 0x1000 != 0;
+    fn beats_at_reset(self) -> Bool => self.clock & 0x1000 != 0;
 
     /// The registers FF04 to FF07: DIV, TIMA, TMA and TAC.
-    pub fn read(self, r: Int) -> Byte => match r {
+    fn read(self, r: Int) -> Byte => match r {
         0 => Byte(self.clock >> 8),
         1 => self.count,
         2 => self.again,
         _ => self.control | 0xF8,
     };
 
-    pub fn write(mut self, r: Int, value: Byte) -> () {
+    fn write(mut self, r: Int, value: Byte) -> () {
         match r {
             0 => self.change(0, self.control),
             1 => {

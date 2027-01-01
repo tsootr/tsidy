@@ -1,6 +1,6 @@
 /// A cartridge of the simplest kind with `code` where programs begin. For
 /// tests.
-pub fn rom_with(code: List<Byte>) -> Bytes {
+export(package) fn rom_with(code: List<Byte>) -> Bytes {
     mut bytes: List<Byte> = List.filled(0, 0x8000);
     for (n, value) in code.enumerate() { bytes[0x100 + n] = value; }
     Bytes.from(bytes)

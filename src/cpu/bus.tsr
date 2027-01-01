@@ -1,7 +1,7 @@
 /// What the processor is connected to. Every call takes one cycle of the
 /// machine, of which there are 1,048,576 in a second. So the other parts see
 /// each access at the right time.
-pub trait Bus {
+export(package) trait Bus {
     fn read(mut self, at: UInt16) -> Byte;
     fn write(mut self, at: UInt16, value: Byte) -> ();
     /// A cycle in which the processor works without the memory.

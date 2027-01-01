@@ -1,7 +1,7 @@
 import ~/cpu.{Cpu, Registers};
 
 /// How many cycles a second has.
-pub val SECOND = 1_048_576;
+export(package) val SECOND = 1_048_576;
 
 /// How many cycles a picture has.
 val PICTURE = 17_556;
@@ -9,11 +9,11 @@ val PICTURE = 17_556;
 /// A Game Boy with a cartridge. It uses no capability: the same cartridge and
 /// the same keys always give the same result.
 @derive(Copy, Eq, Debug)
-pub struct Machine { pub cpu: Cpu, pub parts: Parts }
+export opaque struct Machine { cpu: Cpu, parts: Parts }
 
 impl Machine {
     /// A machine in the state that its start program leaves.
-    pub fn new(own rom: Bytes) -> Machine fails CartridgeError {
+    fn new(own rom: Bytes) -> Machine fails CartridgeError {
         val r = Registers.new([0x00, 0x13, 0x00, 0xD8, 0x01, 0x4D, 0xB0, 0x01]);
         Machine {
             cpu: Cpu.new(r, sp: 0xFFFE, pc: 0x0100),
@@ -22,14 +22,14 @@ impl Machine {
     }
 
     /// Runs one instruction, or waits for one cycle.
-    pub fn step(mut self) -> () {
+    fn step(mut self) -> () {
         self.cpu.step(&self.parts);
     }
 
     /// Runs until `n` more pictures are complete, and gives the shades of the
     /// last one. Without a picture, because the screen is off, the time of one
     /// passes.
-    pub fn after_pictures(mut self, n: Int) -> List<Byte> {
+    fn after_pictures(mut self, n: Int) -> List<Byte> {
         for _ in 0..n {
             val before = self.parts.screen.pictures;
             for _ in 0..PICTURE {
@@ -41,5 +41,5 @@ impl Machine {
     }
 
     /// The code of the next instruction.
-    pub fn next_code(self) -> Byte => self.parts.peek(self.cpu.pc);
+    fn next_code(self) -> Byte => self.parts.peek(self.cpu.pc);
 }

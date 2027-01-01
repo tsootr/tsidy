@@ -21,8 +21,8 @@ struct Copying { from: UInt16, at: Int }
 
 /// Everything that the processor is connected to.
 @derive(Copy, Eq, Debug)
-pub struct Parts {
-    pub cartridge: Cartridge,
+export(package) struct Parts {
+    cartridge: Cartridge,
     /// C000 to DFFF
     work: List<Byte>,
     /// FF00 to FFFF: the registers that nothing here handles, and the fast
@@ -30,8 +30,8 @@ pub struct Parts {
     high: List<Byte>,
     timer: Timer,
     keys: Keys,
-    pub screen: Screen,
-    pub sound: Sound,
+    screen: Screen,
+    sound: Sound,
     /// The interrupts that were asked for (FF0F).
     asked: Byte,
     copying: Option<Copying>,
@@ -40,11 +40,11 @@ pub struct Parts {
     /// The cycles until the byte in the cable is sent.
     sending: Int,
     /// What the program sent through the cable.
-    pub sent: List<Byte>,
+    sent: List<Byte>,
 }
 
 impl Parts {
-    pub fn new(own cartridge: Cartridge) -> Parts {
+    fn new(own cartridge: Cartridge) -> Parts {
         mut high: List<Byte> = List.filled(0, 0x100);
         // As the start program of the Game Boy leaves it.
         high[0x46] = 0xFF;
@@ -64,7 +64,7 @@ impl Parts {
         }
     }
 
-    pub fn set_key(mut self, key: Key, down: Bool) -> () {
+    fn set_key(mut self, key: Key, down: Bool) -> () {
         if self.keys.set(key, down) { self.ask(KEY); }
     }
 
@@ -113,7 +113,7 @@ impl Parts {
 
     /// The byte at an address, without taking time. For the sound, which first
     /// catches up, only `read` does.
-    pub fn peek(self, address: UInt16) -> Byte {
+    fn peek(self, address: UInt16) -> Byte {
         val at = Int(address);
         match at >> 12 {
             0..=7 => self.cartridge.read(at),

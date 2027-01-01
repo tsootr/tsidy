@@ -10,7 +10,7 @@ import ~/verdict;
 /// tsidy: an emulator of the first Game Boy.
 @derive(Cli, Eq, Debug)
 @cli(version: "0.1.0")
-pub enum Command {
+export(package) enum Command {
     /// Plays a cartridge in a window.
     Play(PlayArgs),
     /// Runs a cartridge, and shows what it sends through the cable.
@@ -22,7 +22,7 @@ pub enum Command {
 }
 
 @derive(Cli, Eq, Debug)
-pub struct PlayArgs {
+export(package) struct PlayArgs {
     /// The cartridge: a .gb file.
     @cli(positional) file: Path,
     /// How large each point of the picture is.
@@ -36,7 +36,7 @@ pub struct PlayArgs {
 }
 
 @derive(Cli, Eq, Debug)
-pub struct RunArgs {
+export(package) struct RunArgs {
     /// The cartridge: a .gb file.
     @cli(positional) file: Path,
     /// How long to run, in seconds of the Game Boy.
@@ -44,7 +44,7 @@ pub struct RunArgs {
 }
 
 @derive(Cli, Eq, Debug)
-pub struct CheckArgs {
+export(package) struct CheckArgs {
     /// The programs: .gb files, or folders with such files.
     @cli(positional) files: List<Path>,
     /// How long each may take, in seconds of the Game Boy.
@@ -52,7 +52,7 @@ pub struct CheckArgs {
 }
 
 @derive(Cli, Eq, Debug)
-pub struct PictureArgs {
+export(package) struct PictureArgs {
     /// The cartridge: a .gb file.
     @cli(positional) file: Path,
     /// The image: a .pgm file.
@@ -68,7 +68,7 @@ fn main() -> () fails Error {
 }
 
 /// Runs one command. Tests call it with the capabilities they choose.
-pub fn run(cmd: Command) -> () fails Error with Clock, Fs, Screen, Speaker, Stdio {
+export(package) fn run(cmd: Command) -> () fails Error with Clock, Fs, Screen, Speaker, Stdio {
     match cmd {
         .Play(args) => {
             mut m = try Machine.new(try fs.read(args.file));

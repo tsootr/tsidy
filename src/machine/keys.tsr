@@ -1,16 +1,16 @@
 /// The keys, in the order of their bits.
 @derive(Copy, Eq, Debug)
-pub enum Key { Right, Left, Up, Down, A, B, Select, Start }
+export(package) enum Key { Right, Left, Up, Down, A, B, Select, Start }
 
 /// The keys that are down, and the half of them that the program looks at.
 @derive(Copy, Eq, Debug)
-pub struct Keys { down: Byte, chosen: Byte }
+export(package) struct Keys { down: Byte, chosen: Byte }
 
 impl Keys {
-    pub fn new() -> Keys => Keys { down: 0, chosen: 0 };
+    fn new() -> Keys => Keys { down: 0, chosen: 0 };
 
     /// Presses or releases a key. Gives whether that asks for an interrupt.
-    pub fn set(mut self, key: Key, down: Bool) -> Bool {
+    fn set(mut self, key: Key, down: Bool) -> Bool {
         val before = self.read();
         val bit: Byte = 1 << number(key);
         self.down = if down { self.down | bit } else { self.down & ~bit };
@@ -18,14 +18,14 @@ impl Keys {
     }
 
     /// The register FF00. In all of its bits, 0 means yes.
-    pub fn read(self) -> Byte {
+    fn read(self) -> Byte {
         mut seen: Byte = 0;
         if self.chosen & 0x10 == 0 { seen |= self.down & 0xF; }
         if self.chosen & 0x20 == 0 { seen |= self.down >> 4; }
         0xC0 | self.chosen | (~seen & 0xF)
     }
 
-    pub fn write(mut self, value: Byte) -> () {
+    fn write(mut self, value: Byte) -> () {
         self.chosen = value & 0x30;
     }
 }

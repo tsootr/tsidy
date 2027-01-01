@@ -6,7 +6,7 @@
 //! time, which keeps high notes clean.
 
 /// How many samples a second has, each for the left and the right side.
-pub val RATE = 65_536;
+export(package) val RATE = 65_536;
 
 /// How many half cycles of the machine a sample takes. The third channel
 /// counts in half cycles.
@@ -14,7 +14,7 @@ val SAMPLE = 32;
 
 /// The loudest that one side can be: four channels, each up to 15, times 8,
 /// for the length of a sample.
-pub val LOUDEST = 4 * 15 * 8 * SAMPLE;
+export(package) val LOUDEST = 4 * 15 * 8 * SAMPLE;
 
 /// Bits that are always 1 when the registers FF10 to FF2F are read.
 val UNUSED: [Byte; 32] = [
@@ -23,9 +23,9 @@ val UNUSED: [Byte; 32] = [
 ];
 
 @derive(Copy, Eq, Debug)
-pub struct Sound {
+export(package) struct Sound {
     /// Whether the samples are kept. A machine that nobody hears needs none.
-    pub is_heard: Bool,
+    is_heard: Bool,
     /// The samples since `take`: left and right, from 0 to `LOUDEST`.
     samples: List<Int>,
     /// The registers from FF10 as they were written.
@@ -48,7 +48,7 @@ pub struct Sound {
 
 impl Sound {
     /// The sound as the start program of the Game Boy leaves it.
-    pub fn new() -> Sound {
+    fn new() -> Sound {
         mut s = Sound {
             is_heard: false,
             samples: [],
@@ -77,13 +77,13 @@ impl Sound {
     }
 
     /// One cycle of the machine.
-    pub fn cycle(mut self) -> () {
+    fn cycle(mut self) -> () {
         self.behind += 2;
         if self.behind >= SAMPLE { self.catch_up(); }
     }
 
     /// The samples since the last call, left and right in turn.
-    pub fn take(mut self) -> List<Int> {
+    fn take(mut self) -> List<Int> {
         val out = self.samples.copy();
         self.samples = [];
         out
@@ -125,7 +125,7 @@ impl Sound {
     }
 
     /// Called 512 times in a second, by the clock of the timer.
-    pub fn beat(mut self) -> () {
+    fn beat(mut self) -> () {
         if !self.on { return; }
         self.catch_up();
         val step = self.step;
@@ -145,7 +145,7 @@ impl Sound {
     }
 
     /// The registers FF10 to FF3F, by their distance from FF10.
-    pub fn read(mut self, r: Int) -> Byte {
+    fn read(mut self, r: Int) -> Byte {
         self.catch_up();
         if r >= 0x20 { return self.third.read(r - 0x20); }
         if r != 0x16 { return self.registers[r] | UNUSED[r]; }
@@ -160,7 +160,7 @@ impl Sound {
         out
     }
 
-    pub fn write(mut self, r: Int, value: Byte) -> () {
+    fn write(mut self, r: Int, value: Byte) -> () {
         self.catch_up();
         if r >= 0x20 {
             self.third.write(r - 0x20, value);

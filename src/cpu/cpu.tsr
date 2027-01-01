@@ -2,26 +2,26 @@
 /// instructions cycle by cycle: every access to the memory happens in the
 /// same cycle as in the real one.
 @derive(Copy, Eq, Debug)
-pub struct Cpu {
-    pub r: Registers,
+export(package) struct Cpu {
+    r: Registers,
     /// The address of the last value on the stack.
-    pub sp: UInt16,
+    sp: UInt16,
     /// The address of the next instruction.
-    pub pc: UInt16,
+    pc: UInt16,
     /// Whether interrupts are handled ("IME").
-    pub interrupts: Bool,
+    interrupts: Bool,
     /// EI allows interrupts only after the instruction that follows it.
-    pub allow_soon: Bool,
+    allow_soon: Bool,
     /// Waiting for an interrupt.
-    pub halted: Bool,
+    halted: Bool,
     /// Whether HALT didn't stop, which makes the next byte count twice.
     stuck: Bool,
     /// The instruction that isn't one, which stopped the processor for good.
-    pub broken: Option<Byte>,
+    broken: Option<Byte>,
 }
 
 impl Cpu {
-    pub fn new(own r: Registers, sp: UInt16, pc: UInt16) -> Cpu => Cpu {
+    fn new(own r: Registers, sp: UInt16, pc: UInt16) -> Cpu => Cpu {
         r,
         sp,
         pc,
@@ -33,7 +33,7 @@ impl Cpu {
     };
 
     /// Handles an interrupt, runs one instruction, or waits for one cycle.
-    pub fn step<M: Bus>(mut self, mut bus: M) -> () {
+    fn step<M: Bus>(mut self, mut bus: M) -> () {
         if self.broken is some(_) {
             bus.idle();
             return;

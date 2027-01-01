@@ -1,6 +1,6 @@
 /// What is wrong with a file that should be a cartridge.
 @derive(Error, Copy, Eq, Debug)
-pub enum CartridgeError {
+export enum CartridgeError {
     @{ msg: "a cartridge has at least 32768 bytes, and this file has {size}" }
     TooSmall(size: Int),
     @{ msg: "cartridges of the kind {kind:02X} aren't supported yet" }
@@ -21,14 +21,14 @@ enum Chip { None, Mbc1, Mbc2, Mbc3, Mbc5 }
 
 /// A cartridge: the program, and memory of its own.
 @derive(Copy, Eq, Debug)
-pub struct Cartridge {
+export(package) struct Cartridge {
     rom: Bytes,
     ram: List<Byte>,
     chip: Chip,
     /// Whether it has a battery, which keeps the memory.
-    pub keeps: Bool,
+    keeps: Bool,
     /// Whether the memory was changed. Who saves the game sets it back.
-    pub changed: Bool,
+    changed: Bool,
     clock: Option<Clock>,
     /// Several games in one cartridge: MBC1 is connected in another way.
     several: Bool,
@@ -46,7 +46,7 @@ pub struct Cartridge {
 }
 
 impl Cartridge {
-    pub fn new(own rom: Bytes) -> Cartridge fails CartridgeError {
+    fn new(own rom: Bytes) -> Cartridge fails CartridgeError {
         guard rom.len() >= 2 * BANK else { fail .TooSmall(size: rom.len()); }
         val kind = rom[0x147];
         val chip: Chip = match kind {
@@ -88,12 +88,12 @@ impl Cartridge {
     }
 
     /// The program, 0000 to 7FFF.
-    pub fn read(self, at: Int) -> Byte => self.rom[
+    fn read(self, at: Int) -> Byte => self.rom[
         if at < BANK { self.first + at } else { self.second + at - BANK },
     ];
 
     /// Writing where the program is reaches the chip.
-    pub fn write(mut self, at: Int, value: Byte) -> () {
+    fn write(mut self, at: Int, value: Byte) -> () {
         val v = Int(value);
         match (self.chip, at >> 12) {
             (.None, _) => return,
@@ -137,7 +137,7 @@ impl Cartridge {
     }
 
     /// The memory of the cartridge, by its distance from A000.
-    pub fn read_ram(self, at: Int) -> Byte {
+    fn read_ram(self, at: Int) -> Byte {
         if !self.on { return 0xFF; }
         if self.chip == .Mbc3 && self.high >= 8 {
             return if self.clock is some(c) { c.read(self.high - 8) } else { 0xFF };
@@ -149,7 +149,7 @@ impl Cartridge {
         if self.chip == .Mbc2 { value | 0xF0 } else { value }
     }
 
-    pub fn write_ram(mut self, at: Int, value: Byte) -> () {
+    fn write_ram(mut self, at: Int, value: Byte) -> () {
         if !self.on { return; }
         self.changed = true;
         if self.chip == .Mbc3 && self.high >= 8 {
@@ -161,13 +161,13 @@ impl Cartridge {
     }
 
     /// One cycle of the machine.
-    pub fn cycle(mut self) -> () {
+    fn cycle(mut self) -> () {
         if &self.clock is some(mut c) { c.cycle(); }
     }
 
     /// What the battery keeps. `now` is the time in seconds since 1970, for a
     /// cartridge with a clock. Other emulators use the same format.
-    pub fn save(self, now: Int) -> Bytes {
+    fn save(self, now: Int) -> Bytes {
         mut out = BytesBuilder.new();
         out.write(Bytes.from(self.ram.copy()));
         if self.clock is some(c) { c.save(&out, now); }
@@ -175,7 +175,7 @@ impl Cartridge {
     }
 
     /// Continues with what `save` gave. The clock went on in the meantime.
-    pub fn load(mut self, saved: Bytes, now: Int) -> () fails CartridgeError {
+    fn load(mut self, saved: Bytes, now: Int) -> () fails CartridgeError {
         val size = self.ram.len();
         val wanted = size + if self.clock is some(_) { CLOCK_SIZE } else { 0 };
         // Some programs keep the memory without the clock.

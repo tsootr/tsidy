@@ -1,5 +1,5 @@
-pub val WIDTH = 160;
-pub val HEIGHT = 144;
+export val WIDTH = 160;
+export val HEIGHT = 144;
 
 /// The lines of a picture, with those in which programs prepare the next one.
 val LINES = 154;
@@ -37,7 +37,7 @@ impl Mode {
 /// The screen, with the memory for its pictures. It draws a line at once, when
 /// the Game Boy begins to draw it.
 @derive(Copy, Eq, Debug)
-pub struct Screen {
+export(package) struct Screen {
     /// 8000 to 9FFF: tiles of 8×8 points, and two maps of 32×32 tiles.
     video: List<Byte>,
     /// FE00 to FE9F: four bytes for each of 40 objects.
@@ -69,14 +69,14 @@ pub struct Screen {
     window: Bool,
     window_line: Int,
     /// The shades of all points, line by line: 0 is white and 3 is black.
-    pub shades: List<Byte>,
+    shades: List<Byte>,
     /// How many pictures are complete.
-    pub pictures: Int,
+    pictures: Int,
 }
 
 impl Screen {
     /// The screen as the start program of the Game Boy leaves it.
-    pub fn new() -> Screen => Screen {
+    fn new() -> Screen => Screen {
         video: List.filled(0, 0x2000),
         objects: List.filled(0, 160),
         control: 0x91,
@@ -103,7 +103,7 @@ impl Screen {
     fn is_on(self) -> Bool => self.control & 0x80 != 0;
 
     /// One cycle of the machine. Gives the interrupts that it asks for.
-    pub fn step(mut self) -> Byte {
+    fn step(mut self) -> Byte {
         if !self.is_on() { return 0; }
         self.cycle += 1;
         if self.cycle == LINE {
@@ -166,7 +166,7 @@ impl Screen {
     }
 
     /// The registers from FF40 to FF4B, but FF46.
-    pub fn read(self, r: Int) -> Byte => match r {
+    fn read(self, r: Int) -> Byte => match r {
         0x40 => self.control,
         0x41 => 0x80 | self.wanted | (if self.reached { 4 } else { 0 }) | self.mode().number(),
         0x42 => self.scroll_y,
@@ -182,7 +182,7 @@ impl Screen {
     };
 
     /// Writes a register. Gives the interrupts that it asks for.
-    pub fn write(mut self, r: Int, value: Byte) -> Byte {
+    fn write(mut self, r: Int, value: Byte) -> Byte {
         match r {
             0x40 => self.turn(value),
             0x41 => self.wanted = value & 0x78,
@@ -223,37 +223,37 @@ impl Screen {
 
     /// The byte at 8000 + `at`, as the processor sees it. The screen keeps the
     /// tiles for itself while it draws, and a cycle before.
-    pub fn read_video(self, at: Int) -> Byte => if self.mode() == .Drawing || self.is_ready() {
+    fn read_video(self, at: Int) -> Byte => if self.mode() == .Drawing || self.is_ready() {
         0xFF
     } else {
         self.video[at]
     };
 
-    pub fn write_video(mut self, at: Int, value: Byte) -> () {
+    fn write_video(mut self, at: Int, value: Byte) -> () {
         if self.mode() != .Drawing { self.video[at] = value; }
     }
 
     /// The byte at FE00 + `at`, as the processor sees it. The screen keeps the
     /// objects for itself from the beginning of a line until it is drawn.
-    pub fn read_object(self, at: Int) -> Byte {
+    fn read_object(self, at: Int) -> Byte {
         val starts = self.is_on() && !self.first && self.line < HEIGHT && self.cycle == 0;
         if self.mode().uses_objects() || starts { 0xFF } else { self.objects[at] }
     }
 
     /// Between searching and drawing, a write gets through.
-    pub fn write_object(mut self, at: Int, value: Byte) -> () {
+    fn write_object(mut self, at: Int, value: Byte) -> () {
         if self.mode().uses_objects() && !self.is_ready() { return; }
         self.objects[at] = value;
     }
 
     /// A byte that is copied while the processor goes on. It is never refused.
-    pub fn copy_object(mut self, at: Int, value: Byte) -> () {
+    fn copy_object(mut self, at: Int, value: Byte) -> () {
         self.objects[at] = value;
     }
 
     /// What the first map shows as text. Test programs often use the code of a
     /// letter as the number of its tile.
-    pub fn text(self) -> Str {
+    fn text(self) -> Str {
         mut out = StrBuilder.new();
         for row in 0..HEIGHT / 8 {
             val from = 0x1800 + (Int(self.scroll_y) / 8 + row) % 32 * 32;
