@@ -1,6 +1,6 @@
 /// The keys, in the order of their bits.
 @derive(Copy, Eq, Debug)
-export(package) enum Key { Right, Left, Up, Down, A, B, Select, Start }
+export(package) variant Key { Right, Left, Up, Down, A, B, Select, Start }
 
 /// The keys that are down, and the half of them that the program looks at.
 @derive(Copy, Eq, Debug)

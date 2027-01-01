@@ -2,7 +2,7 @@ import ~/machine.{CartridgeError, Machine, SECOND};
 
 /// What a test program says about the machine.
 @derive(Copy, Eq, Debug)
-export(package) enum Verdict {
+export(package) variant Verdict {
     Passed,
     /// With what it wrote, or the registers it left.
     Failed(Str),

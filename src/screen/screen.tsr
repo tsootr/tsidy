@@ -20,7 +20,7 @@ val STATUS: Byte = 2;
 
 /// What the screen does, in the order of the numbers in the register STAT.
 @derive(Plain, Eq, Debug)
-enum Mode { AfterLine, AfterPicture, Searching, Drawing }
+variant Mode { AfterLine, AfterPicture, Searching, Drawing }
 
 impl Mode {
     fn number(self) -> Byte => match self {

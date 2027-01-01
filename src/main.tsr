@@ -10,7 +10,7 @@ import ~/verdict;
 /// tsidy: an emulator of the first Game Boy.
 @derive(Cli, Eq, Debug)
 @cli(version: "0.1.0")
-export(package) enum Command {
+export(package) variant Command {
     /// Plays a cartridge in a window.
     Play(PlayArgs),
     /// Runs a cartridge, and shows what it sends through the cable.

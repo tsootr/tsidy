@@ -1,6 +1,6 @@
 /// What is wrong with a file that should be a cartridge.
 @derive(Error, Copy, Eq, Debug)
-export enum CartridgeError {
+export variant CartridgeError {
     @{ msg: "a cartridge has at least 32768 bytes, and this file has {size}" }
     TooSmall(size: Int),
     @{ msg: "cartridges of the kind {kind:02X} aren't supported yet" }
@@ -17,7 +17,7 @@ val RAM_BANK = 0x2000;
 
 /// The chip that switches the parts, after its name.
 @derive(Plain, Eq, Debug)
-enum Chip { None, Mbc1, Mbc2, Mbc3, Mbc5 }
+variant Chip { None, Mbc1, Mbc2, Mbc3, Mbc5 }
 
 /// A cartridge: the program, and memory of its own.
 @derive(Copy, Eq, Debug)

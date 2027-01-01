@@ -50,7 +50,7 @@ struct Cycle(Option<Int>, Option<Int>, Str);
 struct Case { name: Str, initial: State, final: State, cycles: List<Cycle> }
 
 @derive(Copy, Eq, Debug)
-enum Access { Read(at: Int, value: Int), Write(at: Int, value: Int), Idle }
+variant Access { Read(at: Int, value: Int), Write(at: Int, value: Int), Idle }
 
 /// Memory everywhere, and a list of what the processor did with it.
 struct Recorder { memory: List<Byte>, seen: List<Access> }

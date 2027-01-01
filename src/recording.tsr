@@ -11,7 +11,7 @@ struct Recording { parts: List<Held> }
 
 /// A line that isn't part of a recording.
 @derive(Error, Eq, Debug)
-enum RecordingError {
+variant RecordingError {
     @{ msg: "line {line} of the recording: expected `12 Left A`, found `{text}`" }
     Line(line: Int, text: Str),
 }
